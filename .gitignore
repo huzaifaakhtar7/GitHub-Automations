@@ -14,3 +14,7 @@ build/
 dist/
 .venv/
 venv/
+
+# Local AI assistant files
+.claude/
+CLAUDE.md
