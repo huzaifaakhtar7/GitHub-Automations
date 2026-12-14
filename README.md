@@ -5,46 +5,86 @@ A Python tool for managing your GitHub repositories, from a desktop GUI, the com
 ## Features
 
 - **Repository management:** create, get, list, update (rename, description, visibility) and delete repositories.
-- **README generator:**
-  - **Template mode:** with no prompt, it writes a simple README for each folder that contains code.
+- **A real README for every new repo:** `create_repo` adds a README by default: a template with the description and clone steps, or an AI-written one when you give a README prompt. (See [README behaviour](#readme-behaviour).)
+- **README generator for existing repos:**
+  - **Template mode:** with no prompt, it writes a root README (description, code folders, clone steps) and a simple README for each folder that contains code.
   - **AI mode:** with a prompt, a Groq LLM reads the repo's file tree and key files (`package.json`, `pyproject.toml`, `Dockerfile`, and so on) and writes a README for the project. It can also improve your prompt first (**Enhance prompt**) and write a README in every code folder.
-  - Commits straight to the branch, or opens a **Pull Request** instead.
+  - Commits straight to the branch (never force-pushes), or opens a **Pull Request** instead.
   - Leaves existing READMEs alone unless you choose **Overwrite existing**.
   - Never sends files that may hold secrets (`.env`, `*.pem`, `*.key`, `*secret*`, `*credential*` and similar) to the LLM.
 - **GitHub login with OAuth device flow:** no need to create a token by hand. The app opens the browser, shows a code, and saves the token to `.env` when you authorize.
-- **Safety checks:** deleting a repository always needs an explicit confirmation.
-- **Three ways to use it:** a Tkinter desktop GUI, a CLI, and a natural-language agent.
+- **Safety checks:** deleting a repository always needs an explicit `YES` confirmation.
+- **Robust API client:** follows pagination, waits out GitHub rate limits, and retries temporary server errors.
+- **Three ways to use it:** a Tkinter desktop GUI, a CLI, and a natural-language agent. All three are built from one command registry (`src/commands.py`).
 
 ## Requirements
 
 - Python 3.9+ (Tkinter is included with the standard Python installer on Windows)
-- A GitHub account
-- A [Groq API key](https://console.groq.com/keys), needed only for AI README generation and natural-language commands (the free tier works)
+- A GitHub account and a GitHub OAuth App (free, see below)
+- A [Groq API key](https://console.groq.com/keys), needed only for AI README writing and natural-language commands (the free tier works)
 
 ## Installation
 
 ```bash
-git clone https://github.com/ahmedxali84/GithubAutomation.git
-cd GithubAutomation
-pip install httpx "pydantic>=2" python-dotenv groq
+git clone https://github.com/huzaifaakhtar7/GitHub-Automations.git
+cd GitHub-Automations
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# macOS / Linux:
+source .venv/bin/activate
+pip install -e ".[dev]"
 ```
 
-For the tests, also install `pytest`.
+`pip install -r requirements.txt` installs only the runtime dependencies, if you don't need the tests.
 
 ## Configuration
 
-Copy `.env.example` to `.env` and fill in your values:
+Copy `.env.example` to `.env`:
+
+```bash
+cp .env.example .env        # Windows: copy .env.example .env
+```
 
 ```env
-GITHUB_TOKEN=your_github_token_here
-GROQ_API_KEY=your_groq_api_key_here
-# Optional: defaults to llama-3.3-70b-versatile
+GITHUB_TOKEN=
+GITHUB_CLIENT_ID=
+GROQ_API_KEY=
 GROQ_MODEL=llama-3.3-70b-versatile
 ```
 
-You can leave `GITHUB_TOKEN` empty: the app starts the GitHub login (device flow) and saves the token for you. In the GUI, you can also type the Groq key into the README form, and the app saves it to `.env`.
+| Variable | What to put there |
+| --- | --- |
+| `GITHUB_TOKEN` | Leave it empty. **LOGIN** (or the device flow on the CLI) fills it in. |
+| `GITHUB_CLIENT_ID` | The Client ID of your GitHub OAuth App (next section). Required for login. |
+| `GROQ_API_KEY` | Your Groq key. Needed only for AI READMEs and plain-English commands. You can also paste it into the GUI form. |
+| `GROQ_MODEL` | Optional. Defaults to `llama-3.3-70b-versatile`. |
+
+Values set as real environment variables take priority over `.env`.
 
 > `.env` is listed in `.gitignore`. Never commit it.
+
+### Create a GitHub OAuth App (for login)
+
+1. Open **GitHub → Settings → Developer settings → OAuth Apps** (<https://github.com/settings/developers>) and click **New OAuth App**.
+2. Fill in any **Application name**. For **Homepage URL** and **Authorization callback URL** you can use `http://localhost`, since the device flow doesn't use them.
+3. Click **Register application**.
+4. On the app page, tick **Enable Device Flow** and click **Update application**.
+5. Copy the **Client ID** into `.env` as `GITHUB_CLIENT_ID=...`. You don't need a client secret.
+
+On the first login GitHub asks you to approve the scopes `repo` and `delete_repo`.
+
+## README behaviour
+
+- **New repositories:** `create_repo` always creates the repo empty (`auto_init=false` is sent to GitHub) and then commits **its own** `README.md`:
+  - no README prompt: a template with the name, description and `git clone` steps.
+  - with a README prompt: an AI-written README. If the AI call fails (for example, no Groq key), the template is used and the result says why (`readme_note`).
+  - If writing the README fails, the repo is still created and the error is reported (`readme_error`).
+  - Turn it off with **Add a README** unticked, `--no-readme`, or `readme=false`.
+- **Existing repositories** (`generate_readmes`):
+  - The root README is always considered, even if the root has no code.
+  - GitHub's one-line placeholder README (`# repo-name`, plus at most the description line) counts as missing and gets replaced. A real README is kept unless you choose overwrite.
+  - On an **empty** repository (no commits yet) the README is created with the Contents API. A pull request needs an existing base branch, so if you asked for one the README is committed directly and the result includes a `note`.
 
 ## Usage
 
@@ -56,39 +96,69 @@ python main.py
 
 1. Click **LOGIN**. The browser opens and the app shows a code. Paste it into the GitHub page and click Authorize.
 2. Pick a command from the **Command** menu: `create_repo`, `get_repo`, `list_repos`, `update_repo`, `delete_repo` or `generate_readmes`.
-3. Fill in the parameters and click **Run**. The result appears in the **Output** box.
+3. Fill in the parameters and click **Run**. Commands run in the background, so the window stays responsive. The result appears in the **Output** box, and `create_repo` / `generate_readmes` also show a summary dialog with the repo URL and README result.
+
+In `update_repo`, leave **Visibility** empty to keep the repository's current visibility.
 
 Each run is logged to `logs/gui.log`.
 
-### 2. Command line
+### 2. Command line (`key=value`)
 
-Pass the command and its arguments to `main.py`. Positional arguments come first, and options use `key=value`:
+Pass the command and its arguments to `main.py` (or the `github-automation` script after `pip install`). Required arguments are positional, everything else is `key=value`:
 
 ```bash
 python main.py create_repo my-new-repo description="My project" private=true
+python main.py create_repo my-new-repo readme_prompt="Explain it is a FastAPI service"
+python main.py create_repo my-new-repo readme=false
 python main.py get_repo <owner> <repo>
 python main.py list_repos visibility=public limit=10
 python main.py update_repo <owner> <repo> new_name=renamed-repo description="New description"
+python main.py update_repo <owner> <repo> visibility=private
 python main.py delete_repo <owner> <repo>          # asks you to type YES
 python main.py generate_readmes <owner> <repo> branch=main overwrite=true pr=true
+python main.py generate_readmes <owner> <repo> prompt="Add setup steps" folders=false
 ```
 
-If you run `python -m src.run` with no arguments, it asks for the command and each parameter interactively.
+If you run `python main.py` with no arguments it starts the GUI. `python -m src.run` with no arguments asks for the command and each parameter interactively.
 
-### 3. Plain-English commands (Groq agent)
+### 3. Command line (flags)
+
+```bash
+python -m src.cli create_repo my-new-repo -d "My project" --private
+python -m src.cli create_repo my-new-repo --readme-prompt "Mention Docker"
+python -m src.cli create_repo my-new-repo --no-readme
+python -m src.cli update_repo <owner> <repo> --visibility public
+python -m src.cli delete_repo <owner> <repo> --yes
+python -m src.cli generate_readmes <owner> <repo> --prompt "Add setup steps" --no-folders --pr
+python -m src.cli --help                     # every command and flag
+```
+
+### 4. Plain-English commands (Groq agent)
 
 ```bash
 python -m src.entry "Create a private repo called pulse-api"
 python -m src.entry "List my public repositories"
 python -m src.entry "Generate README files for <owner>/<repo>"
+# or, after pip install:
+github-automation-agent "Make <owner>/<repo> private"
 ```
 
-The agent works in four steps:
+If no GitHub token is saved, the agent starts the device-flow login first. It then works in four steps:
 
-1. **Plan:** the LLM turns your sentence into a JSON tool call.
-2. **Safety:** destructive actions such as `delete_repo` ask you to confirm.
-3. **Execute:** the matching method runs.
-4. **Verify:** the agent prints a short summary of the result.
+1. **Plan:** the LLM turns your sentence into a JSON tool call. The tool list it sees is generated from the command registry.
+2. **Safety:** destructive actions such as `delete_repo` ask you to type `YES`. The LLM can't confirm them on its own.
+3. **Execute:** the arguments are validated with the command's input model and the matching method runs.
+4. **Verify:** the agent prints a JSON summary of the result.
+
+## Adding a command
+
+Commands are defined once in `src/commands.py`:
+
+1. Add a pydantic input model. Its field titles and descriptions become the GUI labels, CLI help and agent docs.
+2. Add an `async` method to `MCPServer` (`src/mcp_server.py`) that takes the model.
+3. Add a `Command(...)` entry to `COMMANDS` (set `destructive=True` if it needs a `YES`).
+
+The command then appears in the GUI menu, both CLIs and the agent.
 
 ## Project structure
 
@@ -96,19 +166,21 @@ The agent works in four steps:
 .
 ├── main.py                 # Entry point: GUI with no arguments, CLI with arguments
 ├── src/
+│   ├── commands.py         # Command registry shared by GUI, CLIs and agent
 │   ├── gui.py              # Tkinter desktop app
-│   ├── run.py              # CLI (arguments or interactive prompts)
+│   ├── run.py              # key=value CLI (arguments or interactive prompts)
 │   ├── cli.py              # argparse-based CLI
 │   ├── entry.py            # Plain-English entry point
 │   ├── agent.py            # Groq agent: plan → safety → execute → verify
-│   ├── mcp_server.py       # MCP-style tool layer over the GitHub client
-│   ├── github_client.py    # Async GitHub REST API client (httpx)
-│   ├── github_auth.py      # OAuth device flow and .env token storage
+│   ├── mcp_server.py       # Tool layer over the GitHub client (input models + methods)
+│   ├── github_client.py    # Async GitHub REST client: errors, retries, rate limits, pagination
+│   ├── github_auth.py      # OAuth device flow and .env settings
 │   ├── llm.py              # Groq client, model choice and chat helper
 │   ├── repo_scanner.py     # Scans the repo tree and finds folders with code
 │   └── readme_generator.py # Template and AI README generation, commit or PR
-├── tests/                  # pytest tests
+├── tests/                  # pytest tests (in-memory fake GitHub, no network)
 ├── pyproject.toml
+├── requirements.txt
 └── .env.example
 ```
 
@@ -117,6 +189,8 @@ The agent works in four steps:
 ```bash
 python -m pytest
 ```
+
+The tests use an in-memory fake GitHub and a stubbed LLM. They never call the real APIs and never read your `.env`.
 
 ## License
 

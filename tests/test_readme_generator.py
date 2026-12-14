@@ -1,136 +1,172 @@
-import asyncio
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
+
 import pytest
-import pytest_asyncio
-from src.readme_generator import ReadmeGenerator, GenerateReadmeInput
-from src.repo_scanner import FolderInfo
 
-# Mock folder data for a repo with two meaningful folders
-FOLDER1 = FolderInfo(path="/", files=["main.py"], code_files=["main.py"], is_meaningful=True)
-FOLDER2 = FolderInfo(path="utils", files=["helpers.py"], code_files=["helpers.py"], is_meaningful=True)
+from src.mcp_server import CreateRepoInput, MCPServer
+from src.readme_generator import (
+    GenerateReadmeInput,
+    ReadmeGenerator,
+    is_placeholder_readme,
+    render_root_readme,
+)
 
-@pytest_asyncio.fixture
-async def mock_generator():
-    # Mock RepoScanner.inspect_repo_tree to return our folders
-    async def mock_inspect(owner, repo, branch=None):
-        return [FOLDER1, FOLDER2]
-    # Mock GitHubClient.request for various endpoints
-    async def mock_request(method, url, **kwargs):
-        if method == "GET" and "contents/README.md" in url:
-            # Simulate README does not exist (raise error)
-            raise RuntimeError("Not found")
-        if method == "GET" and url.startswith("/repos/") and "/git/ref/heads/" in url:
-            return {"object": {"sha": "base_sha"}}
-        if method == "GET" and url.startswith("/repos/") and "/git/commits/" in url:
-            return {"tree": {"sha": "tree_sha"}}
-        if method == "POST" and url.endswith("/git/blobs"):
-            # Return a fake blob sha
-            return {"sha": f"blob_{kwargs['json']['content'][:5]}"}
-        if method == "POST" and url.endswith("/git/trees"):
-            return {"sha": "new_tree_sha"}
-        if method == "POST" and url.endswith("/git/commits"):
-            return {"sha": "new_commit_sha"}
-        if method == "PATCH" and "/git/refs/heads/" in url:
-            return {}
-        raise RuntimeError(f"Unexpected {method} {url}")
+
+async def create(payload: CreateRepoInput):
+    mcp = MCPServer(token="dummy")
+    try:
+        return await mcp.create_repo(payload)
+    finally:
+        await mcp.close()
+
+
+async def generate(payload: GenerateReadmeInput):
     generator = ReadmeGenerator(token="dummy")
-    real_github, real_scanner = generator.github, generator.scanner
-    # Replace internal scanner and github with mocked async objects
-    generator.scanner = AsyncMock()
-    generator.scanner.inspect_repo_tree.side_effect = mock_inspect
-    generator.github = AsyncMock()
-    generator.github.request.side_effect = mock_request
-    yield generator
-    await real_github.close()
-    await real_scanner.close()
+    try:
+        return await generator.generate_and_push_readmes(payload)
+    finally:
+        await generator.close()
 
-@pytest.mark.asyncio
-async def test_generate_and_push_readmes(mock_generator):
-    payload = GenerateReadmeInput(owner="test", repo="proj", overwrite_existing=False, create_pr=False)
-    result = await mock_generator.generate_and_push_readmes(payload)
-    # Expect two README files created: root and utils folder
-    expected_paths = {"README.md", "utils/README.md"}
-    assert set(result.created_files) == expected_paths
-    assert result.pr_url is None
 
-@pytest.mark.asyncio
-async def test_readme_paths_use_forward_slashes(mock_generator):
-    nested = FolderInfo(path="src/utils", files=["a.py"], code_files=["a.py"], is_meaningful=True)
-    mock_generator.scanner.inspect_repo_tree.side_effect = None
-    mock_generator.scanner.inspect_repo_tree.return_value = [nested]
-    result = await mock_generator.generate_and_push_readmes(GenerateReadmeInput(owner="test", repo="proj", branch="main"))
+# ---------------------------------------------------------------------------
+# create_repo writes our README (never GitHub's one-liner)
+# ---------------------------------------------------------------------------
+async def test_new_repo_gets_template_readme(github):
+    result = await create(CreateRepoInput(name="demo", description="A demo project"))
+
+    create_call = github.calls_to("POST", "/user/repos")[0]
+    assert create_call[2]["auto_init"] is False
+    readme = github.repos["demo"].files["README.md"]
+    assert readme == render_root_readme("me", "demo", "A demo project")
+    assert "A demo project" in readme and "git clone https://github.com/me/demo.git" in readme
+    assert result.readme == "README.md" and result.readme_note is None and result.readme_error is None
+    assert result.html_url == "https://github.com/me/demo"
+
+
+async def test_new_repo_ai_readme(github):
+    seen = []
+
+    def fake_chat(system, user, max_tokens=2048, temperature=0.3):
+        seen.append(user)
+        return "# Demo\n\nAI written"
+
+    with patch("src.llm.chat", fake_chat):
+        result = await create(CreateRepoInput(name="demo", description="d", readme_prompt="Mention Docker"))
+
+    assert github.repos["demo"].files["README.md"] == "# Demo\n\nAI written\n"
+    assert "Mention Docker" in seen[0] and "https://github.com/me/demo.git" in seen[0]
+    assert result.readme_note is None
+
+
+async def test_new_repo_ai_failure_falls_back_to_template(github):
+    def broken_chat(*args, **kwargs):
+        raise RuntimeError("GROQ_API_KEY not set")
+
+    with patch("src.llm.chat", broken_chat):
+        result = await create(CreateRepoInput(name="demo", readme_prompt="anything"))
+
+    assert github.repos["demo"].files["README.md"] == render_root_readme("me", "demo", "")
+    assert "GROQ_API_KEY not set" in result.readme_note and "template" in result.readme_note
+    assert result.readme_error is None
+
+
+async def test_new_repo_readme_retries_while_repo_not_ready(github):
+    github.put_failures = [404, 409, 404]
+    result = await create(CreateRepoInput(name="demo"))
+
+    assert len(github.calls_to("PUT", "/contents/README.md")) == 4
+    assert "README.md" in github.repos["demo"].files
+    assert result.readme_error is None
+
+
+async def test_new_repo_readme_failure_is_reported_not_raised(github):
+    github.put_failures = [404] * 5
+    result = await create(CreateRepoInput(name="demo"))
+
+    assert "demo" in github.repos  # the repo itself was created
+    assert result.readme is None and "404" in result.readme_error
+
+
+async def test_new_repo_without_readme(github):
+    result = await create(CreateRepoInput(name="bare", auto_init=False))
+    assert github.repos["bare"].files == {}
+    assert not github.calls_to("PUT") and result.readme is None
+
+
+# ---------------------------------------------------------------------------
+# generate_readmes
+# ---------------------------------------------------------------------------
+async def test_empty_repo_gets_readme_via_contents_api(github):
+    github.add_repo("empty", description="Nothing yet")
+    result = await generate(GenerateReadmeInput(owner="me", repo="empty", create_pr=True))
+
+    assert result.created_files == ["README.md"]
+    assert github.repos["empty"].files["README.md"] == render_root_readme("me", "empty", "Nothing yet")
+    assert not github.calls_to("POST", "/git/")  # no Git Data API on an empty repo
+    assert result.pr_url is None and "empty" in result.note
+
+
+async def test_placeholder_readme_is_replaced(github):
+    github.add_repo("proj", {"README.md": "# proj\nShort description\n", "src/app.py": "print(1)"})
+    result = await generate(GenerateReadmeInput(owner="me", repo="proj"))
+
+    assert result.created_files == ["README.md", "src/README.md"]
+    readme = github.repos["proj"].files["README.md"]
+    assert "- `src/`" in readme and "git clone" in readme
+    # The branch is fast-forwarded, never force-pushed
+    assert github.calls_to("PATCH", "/git/refs/heads/main")[0][2]["force"] is False
+
+
+async def test_real_readme_is_kept(github):
+    real = "# proj\n\nReal docs.\n\n## Usage\n\nRun it.\n"
+    github.add_repo("proj", {"README.md": real, "main.py": "print(1)"})
+    result = await generate(GenerateReadmeInput(owner="me", repo="proj"))
+
+    assert result.created_files == [] and result.skipped_files == ["README.md"]
+    assert github.repos["proj"].files["README.md"] == real
+
+
+async def test_root_readme_written_when_code_only_in_subfolders(github):
+    github.add_repo("proj", {"pkg/a.py": "x = 1", "LICENSE": "MIT"})
+    result = await generate(GenerateReadmeInput(owner="me", repo="proj"))
+    assert set(result.created_files) == {"README.md", "pkg/README.md"}
+
+
+async def test_readme_paths_use_forward_slashes(github):
+    github.add_repo("proj", {"README.md": "# proj\n\nReal\n\nDocs", "src/utils/a.py": "x = 1"})
+    result = await generate(GenerateReadmeInput(owner="me", repo="proj", branch="main"))
     assert result.created_files == ["src/utils/README.md"]
 
 
-AI_TREE = [
-    {"path": "package.json", "type": "blob", "sha": "pkg", "size": 50},
-    {"path": ".env", "type": "blob", "sha": "envsecret", "size": 20},
-    {"path": "app/page.js", "type": "blob", "sha": "page", "size": 30},
-    {"path": "node_modules/x/index.js", "type": "blob", "sha": "nm", "size": 10},
-]
-AI_BLOBS = {
-    "pkg": '{"scripts": {"dev": "next dev"}}',
-    "envsecret": "API_KEY=supersecret",
-    "page": "export default function Page() {}",
-}
+async def test_create_pr(github):
+    github.add_repo("proj", {"main.py": "print(1)"})
+    result = await generate(GenerateReadmeInput(owner="me", repo="proj", create_pr=True))
+
+    assert result.pr_url == "https://github.com/me/proj/pull/1"
+    assert github.repos["proj"].branches[0].startswith("refs/heads/auto-readme-")
+    assert "README.md" not in github.repos["proj"].files  # only on the PR branch
 
 
-@pytest_asyncio.fixture
-async def ai_generator():
-    import base64
-    from src.repo_scanner import RepoScanner
-
-    generator = ReadmeGenerator(token="dummy")
-    real_github, real_scanner = generator.github, generator.scanner
-    read_shas = []
-
-    async def fetch_tree(owner, repo, branch=None):
-        return AI_TREE
-
-    async def mock_request(method, url, **kwargs):
-        if method == "GET" and "/contents/" in url:
-            raise RuntimeError("Not found")
-        if method == "GET" and "/git/blobs/" in url:
-            sha = url.rsplit("/", 1)[1]
-            read_shas.append(sha)
-            return {"content": base64.b64encode(AI_BLOBS[sha].encode()).decode()}
-        if "/git/ref/heads/" in url:
-            return {"object": {"sha": "base_sha"}}
-        if method == "GET" and "/git/commits/" in url:
-            return {"tree": {"sha": "tree_sha"}}
-        if method == "POST" and url.endswith("/git/blobs"):
-            generator.pushed[kwargs["json"]["content"][:20]] = kwargs["json"]["content"]
-            return {"sha": "blob"}
-        if method == "POST" and url.endswith("/git/trees"):
-            generator.pushed_paths = [b["path"] for b in kwargs["json"]["tree"]]
-            return {"sha": "new_tree_sha"}
-        if method == "POST" and url.endswith("/git/commits"):
-            return {"sha": "new_commit_sha"}
-        if method == "PATCH":
-            return {}
-        raise RuntimeError(f"Unexpected {method} {url}")
-
-    real_scanner._fetch_tree = fetch_tree
-    generator.github = AsyncMock()
-    generator.github.request.side_effect = mock_request
-    generator.pushed, generator.read_shas = {}, read_shas
-    yield generator
-    await real_github.close()
-    await real_scanner.close()
-
-
-@pytest.mark.asyncio
-async def test_ai_mode_enhances_prompt_and_writes_readmes(ai_generator):
+async def test_ai_mode_enhances_prompt_and_writes_readmes(github):
+    github.add_repo("proj", {
+        "package.json": '{"scripts": {"dev": "next dev"}}',
+        ".env": "API_KEY=supersecret",
+        "app/page.js": "export default function Page() {}",
+        "node_modules/x/index.js": "noise",
+    })
     calls = []
 
     def fake_chat(system, user, max_tokens=2048, temperature=0.3):
         calls.append(user)
         return "# Generated" if len(calls) > 1 else "ENHANCED BRIEF"
 
-    with patch("src.llm.chat", fake_chat):
-        payload = GenerateReadmeInput(owner="test", repo="proj", branch="main", user_prompt="add setup steps")
-        payload.user_prompt = await ai_generator.enhance_prompt(payload)
-        result = await ai_generator.generate_and_push_readmes(payload)
+    generator = ReadmeGenerator(token="dummy")
+    try:
+        with patch("src.llm.chat", fake_chat):
+            payload = GenerateReadmeInput(owner="me", repo="proj", branch="main", user_prompt="add setup steps")
+            payload.user_prompt = await generator.enhance_prompt(payload)
+            result = await generator.generate_and_push_readmes(payload)
+    finally:
+        await generator.close()
 
     assert payload.user_prompt == "ENHANCED BRIEF"
     # Root README is written even though root has no code; app/ gets its own README
@@ -140,9 +176,16 @@ async def test_ai_mode_enhances_prompt_and_writes_readmes(ai_generator):
     assert all("ENHANCED BRIEF" in c for c in calls[1:])
     assert any("export default function Page" in c for c in calls[1:])
     # ... but never the .env secret
-    assert "envsecret" not in ai_generator.read_shas
     assert not any("supersecret" in c for c in calls)
-    assert "# Generated\n" in ai_generator.pushed.values()
+    assert github.repos["proj"].files["README.md"] == "# Generated\n"
+
+
+def test_is_placeholder_readme():
+    assert is_placeholder_readme("# demo\n", "demo")
+    assert is_placeholder_readme("# Demo\n\nA description\n", "demo")
+    assert is_placeholder_readme("", "demo")
+    assert not is_placeholder_readme("# demo\n\nIntro\n\n## Usage\n", "demo")
+    assert not is_placeholder_readme("# Something else\n", "demo")
 
 
 def test_strip_code_fence():

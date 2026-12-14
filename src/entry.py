@@ -30,8 +30,10 @@ async def main_async():
     # Join all arguments to allow spaces without quotes
     user_prompt = " ".join(sys.argv[1:])
     agent = GroqAgent()
-    await agent.handle(user_prompt)
-    await agent.mcp.close()
+    try:
+        await agent.handle(user_prompt)
+    finally:
+        await agent.mcp.close()
 
 def main():
     try:

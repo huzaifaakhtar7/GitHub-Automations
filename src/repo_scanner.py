@@ -1,9 +1,9 @@
 import os
+import posixpath
 from typing import List, Dict, Any, Optional
-import httpx
 from pydantic import BaseModel
 
-from .github_client import GitHubClient
+from .github_client import GitHubAPIError, GitHubClient
 
 # Simple data structures for scanner output
 class FolderInfo(BaseModel):
@@ -27,8 +27,10 @@ class RepoScanner:
     based on the presence of source code files.
     """
 
-    def __init__(self, token: Optional[str] = None):
-        self.client = GitHubClient(token)
+    def __init__(self, token: Optional[str] = None, client: Optional[GitHubClient] = None):
+        # A passed-in client is shared and closed by its owner
+        self.client = client or GitHubClient(token)
+        self._owns_client = client is None
 
     async def _fetch_tree(self, owner: str, repo: str, branch: Optional[str] = None) -> List[Dict[str, Any]]:
         # Resolve default branch if not provided
@@ -37,7 +39,13 @@ class RepoScanner:
             branch = repo_info.default_branch
         # GitHub API: GET /repos/{owner}/{repo}/git/trees/{branch}?recursive=1
         url = f"/repos/{owner}/{repo}/git/trees/{branch}?recursive=1"
-        data = await self.client.request("GET", url)
+        try:
+            data = await self.client.request("GET", url)
+        except GitHubAPIError as exc:
+            # 409 "Git Repository is empty" – a repo without any commit has no tree
+            if exc.status_code == 409:
+                return []
+            raise
         return data.get("tree", [])
 
     def _is_noise_path(self, path: str) -> bool:
@@ -52,7 +60,10 @@ class RepoScanner:
 
         The root directory is represented with path="/".
         """
-        raw_tree = await self._fetch_tree(owner, repo, branch)
+        return self.build_folders(await self._fetch_tree(owner, repo, branch))
+
+    def build_folders(self, raw_tree: List[Dict[str, Any]]) -> List[FolderInfo]:
+        """Group a raw git tree into FolderInfo objects (root is path="/")."""
         # Build a mapping folder -> list of files
         folder_map: Dict[str, List[str]] = {}
         for item in raw_tree:
@@ -61,7 +72,7 @@ class RepoScanner:
             path = item["path"]
             if self._is_noise_path(path):
                 continue
-            dir_path, filename = os.path.split(path)
+            dir_path, filename = posixpath.split(path)
             folder = dir_path if dir_path else "/"
             folder_map.setdefault(folder, []).append(filename)
         # Create FolderInfo objects
@@ -76,4 +87,5 @@ class RepoScanner:
         return folders
 
     async def close(self):
-        await self.client.close()
+        if self._owns_client:
+            await self.client.close()

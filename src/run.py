@@ -1,301 +1,94 @@
 import asyncio
+import json
 import sys
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional, Tuple
 
+from pydantic import ValidationError
+
+from src.commands import COMMANDS, Command, build_payload, execute, field_specs, format_validation_error, get_command, to_jsonable
 from src.mcp_server import MCPServer
-from src.github_auth import get_stored_token, start_device_flow
+from src.github_auth import get_token, start_device_flow
 
 def parse_kwargs(tokens: List[str]) -> Dict[str, Any]:
+    """Collect key=value tokens; the input models convert "true"/"30" to the right type."""
     kwargs: Dict[str, Any] = {}
     for token in tokens:
         if "=" in token:
             key, val = token.split("=", 1)
-            # Basic conversion for booleans and numbers
-            if val.lower() in {"true", "false"}:
-                kwargs[key] = val.lower() == "true"
-            else:
-                try:
-                    kwargs[key] = int(val)
-                except ValueError:
-                    try:
-                        kwargs[key] = float(val)
-                    except ValueError:
-                        kwargs[key] = val
-        else:
-            # Positional arguments will be collected later
-            pass
+            kwargs[key] = val
     return kwargs
 
-async def main_async() -> None:
+def _prompt_interactively() -> Optional[Tuple[Command, Dict[str, Any]]]:
+    """Ask (in English) for a command and its parameters. Returns None on exit."""
+    names = [c.name for c in COMMANDS]
+    print("Enter a command (or 'exit' to quit). Available commands:")
+    print("  " + ", ".join(names))
+    while True:
+        cmd = input("Command: ").strip()
+        if cmd.lower() in ("exit", "quit"):
+            return None
+        command = get_command(cmd)
+        if command:
+            break
+        print(f"❓ Unknown command: {cmd}")
+    data: Dict[str, Any] = {}
+    for spec in field_specs(command.input_model):
+        if spec.kind == "bool":
+            hint = f"true/false, default {str(spec.default).lower()}"
+        elif spec.choices:
+            hint = "/".join(spec.choices) + (", optional" if spec.nullable else f", default {spec.default}")
+        else:
+            hint = "required" if spec.required else ("optional" if spec.default in (None, "") else f"default {spec.default}")
+        value = input(f"{spec.label} ({hint}): ").strip()
+        if value:
+            data[spec.name] = value
+    return command, data
+
+async def main_async(argv: Optional[List[str]] = None) -> None:
+    argv = sys.argv[1:] if argv is None else argv
     # ---------------------------------------------------------------------
     # Interactive mode when no command‑line arguments are supplied.
-    # The user is prompted (in English) for a command and its parameters.
-    # Type "exit" or "quit" to stop.
     # ---------------------------------------------------------------------
-    if len(sys.argv) < 2:
-        print("Enter a command (or 'exit' to quit). Available commands:")
-        print("  create_repo, get_repo, list_repos, update_repo, delete_repo, generate_readmes")
-        while True:
-            cmd = input("Command: ").strip()
-            if cmd.lower() in ("exit", "quit"):
-                return
-            if cmd not in [
-                "create_repo",
-                "get_repo",
-                "list_repos",
-                "update_repo",
-                "delete_repo",
-                "generate_readmes",
-            ]:
-                print(f"❓ Unknown command: {cmd}")
-                continue
-            # Gather arguments interactively based on the chosen command
-            positional = []
-            kwargs = {}
-            if cmd == "create_repo":
-                name = input("Repository name: ").strip()
-                description = input("Description (optional): ").strip()
-                private = input("Private? (true/false, default false): ").strip().lower()
-                auto_init = input("Auto‑init? (true/false, default true): ").strip().lower()
-                positional = [name]
-                if description:
-                    kwargs["description"] = description
-                if private:
-                    kwargs["private"] = private
-                if auto_init:
-                    kwargs["auto_init"] = auto_init
-            elif cmd == "get_repo":
-                owner = input("Owner: ").strip()
-                repo = input("Repo: ").strip()
-                positional = [owner, repo]
-            elif cmd == "list_repos":
-                visibility = input("Visibility (all/public/private, default all): ").strip()
-                limit = input("Limit (default 30): ").strip()
-                if visibility:
-                    kwargs["visibility"] = visibility
-                if limit:
-                    kwargs["limit"] = limit
-            elif cmd == "update_repo":
-                owner = input("Owner: ").strip()
-                repo = input("Repo: ").strip()
-                new_name = input("New name (optional): ").strip()
-                description = input("Description (optional): ").strip()
-                private = input("Private? (true/false, optional): ").strip().lower()
-                positional = [owner, repo]
-                if new_name:
-                    kwargs["new_name"] = new_name
-                if description:
-                    kwargs["description"] = description
-                if private:
-                    kwargs["private"] = private
-            elif cmd == "delete_repo":
-                owner = input("Owner: ").strip()
-                repo = input("Repo: ").strip()
-                confirm = input("Confirm deletion? (yes/no, default no): ").strip().lower()
-                positional = [owner, repo]
-                kwargs["confirm"] = confirm == "yes"
-            elif cmd == "generate_readmes":
-                owner = input("Owner: ").strip()
-                repo = input("Repo: ").strip()
-                branch = input("Branch (optional): ").strip()
-                overwrite = input("Overwrite existing? (true/false, default false): ").strip().lower()
-                pr = input("Create PR? (true/false, default false): ").strip().lower()
-                positional = [owner, repo]
-                if branch:
-                    kwargs["branch"] = branch
-                if overwrite:
-                    kwargs["overwrite"] = overwrite
-                if pr:
-                    kwargs["pr"] = pr
-            # Break out of the prompt loop – we now have cmd, positional, kwargs
-            break
+    if not argv:
+        picked = _prompt_interactively()
+        if picked is None:
+            return
+        command, data = picked
     else:
-        cmd = sys.argv[1]
-        raw_args = sys.argv[2:]
-        # Separate positional tokens (no '=') from key=value tokens
-        positional = [a for a in raw_args if "=" not in a]
-        kwargs = parse_kwargs(raw_args)
+        command = get_command(argv[0])
+        if command is None:
+            print(f"❓ Unknown command: {argv[0]}. Available: {', '.join(c.name for c in COMMANDS)}")
+            return
+        # Positional tokens (no '=') fill the required fields in order, e.g. "get_repo owner repo"
+        positional = [a for a in argv[1:] if "=" not in a]
+        data = parse_kwargs(argv[1:])
+        required = [s.name for s in field_specs(command.input_model) if s.required]
+        if len(positional) > len(required):
+            print(f"❌ Too many positional arguments for {command.name} (expected: {' '.join(required) or 'none'})")
+            return
+        data.update(zip(required, positional))
+
+    try:
+        payload = build_payload(command, data)
+    except ValidationError as exc:
+        print(f"❌ Invalid arguments: {format_validation_error(exc)}")
+        return
+    if command.destructive and not getattr(payload, "confirm", False):
+        ans = input(f"⚠️  {command.name} cannot be undone. Type YES to confirm: ")
+        if ans.strip().upper() != "YES":
+            print("🚫 Cancelled.")
+            return
+        payload.confirm = True
 
     # Ensure we have a GitHub token
-    token = get_stored_token()
+    token = get_token()
     if not token:
         print("🔐  No token – starting OAuth device flow …")
         token = start_device_flow()
     mcp = MCPServer(token=token)
-
-    # Import input models only when needed to avoid circular imports
-    from src.mcp_server import (
-        CreateRepoInput,
-        ListReposInput,
-        UpdateRepoInput,
-        DeleteRepoInput,
-        GenerateReadmeInput,
-    )
-
     try:
-        if cmd == "create_repo":
-            # Expected: name (positional or kw), description, private, auto_init
-            name = positional[0] if positional else kwargs.get("name")
-            payload = CreateRepoInput(
-                name=name,
-                description=kwargs.get("description", ""),
-                private=kwargs.get("private", False),
-                auto_init=kwargs.get("auto_init", True),
-            )
-            result = await mcp.create_repo(payload)
-            print(result.dict())
-            return
-        elif cmd == "get_repo":
-            owner, repo = positional[:2]
-            from src.mcp_server import RepoIdentifier
-            payload = RepoIdentifier(owner=owner, repo=repo)
-            result = await mcp.get_repo(payload)
-            print(result.dict())
-            return
-        elif cmd == "list_repos":
-            payload = ListReposInput(
-                visibility=kwargs.get("visibility", "all"),
-                limit=int(kwargs.get("limit", 30)),
-            )
-            result = await mcp.list_repos(payload)
-            for item in result:
-                print(item.dict())
-            return
-        elif cmd == "update_repo":
-            owner, repo = positional[:2]
-            payload = UpdateRepoInput(
-                owner=owner,
-                repo=repo,
-                new_name=kwargs.get("new_name"),
-                description=kwargs.get("description"),
-                private=kwargs.get("private"),
-            )
-            result = await mcp.update_repo(payload)
-            print(result.dict())
-            return
-        elif cmd == "delete_repo":
-            owner, repo = positional[:2]
-            confirm = kwargs.get("confirm", False)
-            if not confirm:
-                ans = input(f"⚠️  Delete {owner}/{repo}? Type YES to confirm: ")
-                if ans.strip().upper() != "YES":
-                    print("🚫 Deletion cancelled.")
-                    await mcp.close()
-                    return
-            payload = DeleteRepoInput(owner=owner, repo=repo, confirm=True)
-            await mcp.delete_repo(payload)
-            print("✅ Repository deleted.")
-            return
-        elif cmd == "generate_readmes":
-            owner, repo = positional[:2]
-            payload = GenerateReadmeInput(
-                owner=owner,
-                repo=repo,
-                branch=kwargs.get("branch"),
-                overwrite_existing=kwargs.get("overwrite", False),
-                create_pr=kwargs.get("pr", False),
-            )
-            result = await mcp.generate_and_push_readmes(payload)
-            print(result)
-            return
-        else:
-            print(f"❓ Unknown command: {cmd}")
-            return
-    finally:
-        await mcp.close()
-
-
-    cmd = sys.argv[1]
-    raw_args = sys.argv[2:]
-    # Separate positional tokens (no '=') from key=value tokens
-    positional = [a for a in raw_args if "=" not in a]
-    kwargs = parse_kwargs(raw_args)
-
-    # Ensure we have a GitHub token
-    token = get_stored_token()
-    if not token:
-        print("🔐  No token – starting OAuth device flow …")
-        token = start_device_flow()
-    mcp = MCPServer(token=token)
-
-    # Import input models only when needed to avoid circular imports
-    from src.mcp_server import (
-        CreateRepoInput,
-        ListReposInput,
-        UpdateRepoInput,
-        DeleteRepoInput,
-        GenerateReadmeInput,
-    )
-
-    try:
-        if cmd == "create_repo":
-            # Expected: name (positional or kw), description, private, auto_init
-            name = positional[0] if positional else kwargs.get("name")
-            payload = CreateRepoInput(
-                name=name,
-                description=kwargs.get("description", ""),
-                private=kwargs.get("private", False),
-                auto_init=kwargs.get("auto_init", True),
-            )
-            result = await mcp.create_repo(payload)
-            print(result.dict())
-            return
-        elif cmd == "get_repo":
-            owner, repo = positional[:2]
-            from src.mcp_server import RepoIdentifier
-            payload = RepoIdentifier(owner=owner, repo=repo)
-            result = await mcp.get_repo(payload)
-            print(result.dict())
-            return
-        elif cmd == "list_repos":
-            payload = ListReposInput(
-                visibility=kwargs.get("visibility", "all"),
-                limit=int(kwargs.get("limit", 30)),
-            )
-            result = await mcp.list_repos(payload)
-            for item in result:
-                print(item.dict())
-            return
-        elif cmd == "update_repo":
-            owner, repo = positional[:2]
-            payload = UpdateRepoInput(
-                owner=owner,
-                repo=repo,
-                new_name=kwargs.get("new_name"),
-                description=kwargs.get("description"),
-                private=kwargs.get("private"),
-            )
-            result = await mcp.update_repo(payload)
-            print(result.dict())
-            return
-        elif cmd == "delete_repo":
-            owner, repo = positional[:2]
-            confirm = kwargs.get("confirm", False)
-            if not confirm:
-                ans = input(f"⚠️  Delete {owner}/{repo}? Type YES to confirm: ")
-                if ans.strip().upper() != "YES":
-                    print("🚫 Deletion cancelled.")
-                    await mcp.close()
-                    return
-            payload = DeleteRepoInput(owner=owner, repo=repo, confirm=True)
-            await mcp.delete_repo(payload)
-            print("✅ Repository deleted.")
-            return
-        elif cmd == "generate_readmes":
-            owner, repo = positional[:2]
-            payload = GenerateReadmeInput(
-                owner=owner,
-                repo=repo,
-                branch=kwargs.get("branch"),
-                overwrite_existing=kwargs.get("overwrite", False),
-                create_pr=kwargs.get("pr", False),
-            )
-            result = await mcp.generate_and_push_readmes(payload)
-            print(result)
-            return
-        else:
-            print(f"❓ Unknown command: {cmd}")
-            return
+        result = await execute(mcp, command, payload)
+        print(json.dumps(to_jsonable(result), indent=2))
     finally:
         await mcp.close()
 

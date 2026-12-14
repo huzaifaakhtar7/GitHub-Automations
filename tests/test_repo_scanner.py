@@ -1,4 +1,5 @@
 import asyncio
+from typing import Optional
 from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
@@ -16,7 +17,7 @@ SAMPLE_TREE = [
 
 @pytest_asyncio.fixture
 async def mock_scanner():
-    async def mock_fetch_tree(self, owner: str, repo: str, branch: str | None = None):
+    async def mock_fetch_tree(self, owner: str, repo: str, branch: Optional[str] = None):
         return SAMPLE_TREE
     with patch.object(RepoScanner, "_fetch_tree", mock_fetch_tree):
         scanner = RepoScanner(token="dummy")

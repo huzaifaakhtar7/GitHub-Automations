@@ -1,17 +1,11 @@
-import os
 import re
-from typing import Optional
 
 from groq import Groq
 
-from src.github_auth import _load_env
+from src.github_auth import _setting
 
 # Groq retired mixtral-8x7b-32768; override with GROQ_MODEL in .env if needed.
 DEFAULT_MODEL = "llama-3.3-70b-versatile"
-
-
-def _setting(name: str) -> Optional[str]:
-    return os.getenv(name) or _load_env().get(name)
 
 
 def get_client() -> Groq:

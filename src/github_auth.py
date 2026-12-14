@@ -10,9 +10,8 @@ from typing import Optional
 # ----------------------------------------------------------------------
 # GitHub OAuth Device Flow helper
 # ----------------------------------------------------------------------
-# Replace this with the Client ID from a GitHub OAuth App you create.
-# You can create a public OAuth app at https://github.com/settings/developers.
-CLIENT_ID = "Ov23liXjALtjyvI9slhJ"
+# The Client ID of your GitHub OAuth App (Device Flow enabled) is read from
+# GITHUB_CLIENT_ID in .env – see README.md for how to create the app.
 
 # .env file path (project root)
 ENV_PATH = Path(__file__).parents[1] / ".env"
@@ -29,7 +28,7 @@ def _load_env() -> dict:
     """Parse the .env file into a dict, ignoring comments."""
     env = {}
     if ENV_PATH.exists():
-        for line in ENV_PATH.read_text().splitlines():
+        for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#"):
                 continue
@@ -40,14 +39,48 @@ def _load_env() -> dict:
 
 
 def _save_env(env: dict) -> None:
-    """Write the entire env dict back to .env (preserve only key=value lines)."""
-    lines = [f"{k}={v}" for k, v in env.items()]
-    ENV_PATH.write_text("\n".join(lines) + "\n" if lines else "")
+    """Write *env* back to .env, updating keys in place and keeping comments."""
+    lines, seen = [], set()
+    if ENV_PATH.exists():
+        for line in ENV_PATH.read_text(encoding="utf-8").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped.startswith("#") or "=" not in stripped:
+                lines.append(line)
+                continue
+            key = stripped.split("=", 1)[0].strip()
+            if key in env:
+                lines.append(f"{key}={env[key]}")
+                seen.add(key)
+            # keys no longer in env were removed (e.g. logout) – drop the line
+    lines += [f"{k}={v}" for k, v in env.items() if k not in seen]
+    ENV_PATH.write_text("\n".join(lines) + "\n" if lines else "", encoding="utf-8")
+
+
+def _setting(name: str) -> Optional[str]:
+    """Value from the process environment, falling back to .env (empty = unset)."""
+    return os.getenv(name) or _load_env().get(name) or None
+
+
+def get_client_id() -> str:
+    """Client ID of the GitHub OAuth App used for the device-flow login."""
+    client_id = _setting("GITHUB_CLIENT_ID")
+    if not client_id:
+        raise RuntimeError(
+            "GITHUB_CLIENT_ID is not set. Create a GitHub OAuth App at "
+            "https://github.com/settings/developers, tick 'Enable Device Flow', "
+            "and add a line GITHUB_CLIENT_ID=<its Client ID> to the .env file."
+        )
+    return client_id
 
 
 def get_stored_token() -> Optional[str]:
     """Return a saved GitHub token if it exists, otherwise None."""
-    return _load_env().get("GITHUB_TOKEN")
+    return _load_env().get("GITHUB_TOKEN") or None
+
+
+def get_token() -> Optional[str]:
+    """GitHub token from the GITHUB_TOKEN env variable or .env, or None."""
+    return os.getenv("GITHUB_TOKEN") or get_stored_token()
 
 
 def store_token(token: str) -> None:
@@ -107,7 +140,7 @@ def request_device_code() -> dict:
     """
     device_resp = httpx.post(
         "https://github.com/login/device/code",
-        data={"client_id": CLIENT_ID, "scope": "repo delete_repo"},
+        data={"client_id": get_client_id(), "scope": "repo delete_repo"},
         headers={"Accept": "application/json"},
         timeout=10.0,
     )
@@ -126,6 +159,7 @@ def poll_for_token(device_data: dict) -> str:
     """Step 2 of the device flow – wait until the user approves, then store
     and return the access token. Blocks; run it in a thread from a GUI."""
     token_url = "https://github.com/login/oauth/access_token"
+    client_id = get_client_id()
     interval = device_data.get("interval", 5)
     deadline = time.time() + device_data.get("expires_in", 900)
     while time.time() < deadline:
@@ -133,7 +167,7 @@ def poll_for_token(device_data: dict) -> str:
         token_resp = httpx.post(
             token_url,
             data={
-                "client_id": CLIENT_ID,
+                "client_id": client_id,
                 "device_code": device_data["device_code"],
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
             },

@@ -1,0 +1,28 @@
+import pytest
+
+from src import readme_generator
+from src.github_client import GitHubClient
+from tests.fake_github import FakeGitHub
+
+
+@pytest.fixture
+def github(monkeypatch):
+    """Route every GitHubClient.request to an in-memory fake GitHub."""
+    fake = FakeGitHub()
+
+    async def request(self, method, url, **kwargs):
+        return await fake.request(method, url, **kwargs)
+
+    monkeypatch.setattr(GitHubClient, "request", request)
+    monkeypatch.setattr(readme_generator, "PUT_RETRY_DELAY", 0)
+    return fake
+
+
+@pytest.fixture(autouse=True)
+def _no_real_settings(monkeypatch, tmp_path):
+    """Tests never read the developer's real .env or environment keys."""
+    from src import github_auth
+
+    monkeypatch.setattr(github_auth, "ENV_PATH", tmp_path / ".env")
+    for name in ("GITHUB_TOKEN", "GITHUB_CLIENT_ID", "GROQ_API_KEY", "GROQ_MODEL"):
+        monkeypatch.delenv(name, raising=False)

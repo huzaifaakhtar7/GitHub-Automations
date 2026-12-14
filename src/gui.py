@@ -7,15 +7,10 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, scrolledtext, messagebox
 
-from src.mcp_server import (
-    MCPServer,
-    CreateRepoInput,
-    RepoIdentifier,
-    ListReposInput,
-    UpdateRepoInput,
-    DeleteRepoInput,
-    GenerateReadmeInput,
-)
+from pydantic import ValidationError
+
+from src.commands import COMMANDS, build_payload, execute, field_specs, format_validation_error, get_command, to_jsonable
+from src.mcp_server import MCPServer
 from src import llm
 from src.github_auth import (
     get_stored_token,
@@ -31,6 +26,9 @@ from src.github_auth import (
 LOG_PATH = Path(__file__).parents[1] / "logs" / "gui.log"
 log = logging.getLogger("github_automation.gui")
 
+# Model fields holding an LLM prompt – their forms also get a Groq key field.
+PROMPT_FIELDS = ("user_prompt", "readme_prompt")
+
 
 def _setup_logging() -> None:
     LOG_PATH.parent.mkdir(exist_ok=True)
@@ -38,6 +36,15 @@ def _setup_logging() -> None:
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     log.addHandler(handler)
     log.setLevel(logging.INFO)
+
+
+def _ai_prompt(payload) -> str:
+    """The LLM prompt this run will use, or "" when it uses no AI."""
+    if getattr(payload, "user_prompt", None):
+        return payload.user_prompt
+    if getattr(payload, "readme_prompt", None) and getattr(payload, "auto_init", False):
+        return payload.readme_prompt
+    return ""
 
 # ---------------------------------------------------------------------------
 # Main application class
@@ -50,7 +57,7 @@ class GitHubAutomationApp(tk.Tk):
         self.state('zoomed')
         self.configure(background="#f0f0f0")
 
-        self.command_var = tk.StringVar(value="create_repo")
+        self.command_var = tk.StringVar(value=COMMANDS[0].name)
         self.input_widgets = {}
         self.token = get_stored_token()
         # Background threads report back through this queue; only the
@@ -94,26 +101,20 @@ class GitHubAutomationApp(tk.Tk):
         self.reopen_btn = ttk.Button(self.code_frame, text="Open browser again")
         self.reopen_btn.pack(side="left", padx=5)
 
-        # Command selector
+        # Command selector – every command from the registry
         cmd_frame = ttk.Frame(self)
         cmd_frame.pack(pady=5, fill="x", padx=20)
         ttk.Label(cmd_frame, text="Command:", font=("Helvetica", 12)).pack(side="left")
-        cmd_options = [
-            "create_repo",
-            "get_repo",
-            "list_repos",
-            "update_repo",
-            "delete_repo",
-            "generate_readmes",
-        ]
         cmd_menu = ttk.OptionMenu(
             cmd_frame,
             self.command_var,
             self.command_var.get(),
-            *cmd_options,
+            *[c.name for c in COMMANDS],
             command=self._command_changed,
         )
         cmd_menu.pack(side="left", padx=10)
+        self.cmd_help_var = tk.StringVar()
+        ttk.Label(cmd_frame, textvariable=self.cmd_help_var, foreground="#555").pack(side="left", padx=10)
 
         # Dynamic inputs area
         self.inputs_container = ttk.LabelFrame(self, text="Parameters")
@@ -167,33 +168,16 @@ class GitHubAutomationApp(tk.Tk):
             elif kind == "token_invalid":
                 self.token = None
                 self.status_var.set("Saved login expired – click LOGIN")
-            elif kind == "progress":
-                self._show_output(event[1])
             elif kind == "enhanced":
-                prompt_box = self.input_widgets.get("prompt")
+                prompt_box = self.input_widgets.get("user_prompt")
                 if isinstance(prompt_box, tk.Text) and prompt_box.winfo_exists():
                     prompt_box.delete("1.0", tk.END)
                     prompt_box.insert("1.0", event[1])
                 self._show_output("✨ Prompt enhanced (see the prompt box).\n⏳ Reading the repo and writing README files with AI… this can take a minute.")
-            elif kind == "readme_done":
+            elif kind == "job_done":
                 self.run_btn.state(["!disabled"])
-                result = event[1]
-                text = json.dumps(result.dict(), indent=2)
-                if result.skipped_files:
-                    text += "\n\nℹ️ Skipped because a README already exists – tick 'Overwrite existing' to replace them."
-                self._show_output(text)
-                # Always tell the user plainly what happened
-                if result.pr_url:
-                    messagebox.showinfo("Done", f"Created {len(result.created_files)} README file(s) in a Pull Request:\n\n{result.pr_url}\n\nThey appear on your main branch only after you merge the PR.")
-                elif result.created_files:
-                    messagebox.showinfo("Done", "Committed README file(s) to the branch:\n\n" + "\n".join(result.created_files))
-                else:
-                    messagebox.showwarning("Nothing written", "No README was created.\n\n" + (
-                        "All of these already exist: " + ", ".join(result.skipped_files) + "\nTick 'Overwrite existing' to replace them."
-                        if result.skipped_files else
-                        "No folder with code files was found. Write a README prompt to get a root README."
-                    ))
-            elif kind == "readme_error":
+                self._show_result(event[1], event[2])
+            elif kind == "job_error":
                 self.run_btn.state(["!disabled"])
                 self._show_output(f"❌ {event[1]}")
                 messagebox.showerror("Error", event[1])
@@ -238,7 +222,7 @@ class GitHubAutomationApp(tk.Tk):
         self.output_text.insert(tk.END, text)
 
     # -------------------------------------------------------------------
-    # README generation (runs in a thread – LLM calls take a while)
+    # Running commands (always in a thread – API and LLM calls take a while)
     # -------------------------------------------------------------------
     def _ensure_groq_key(self) -> bool:
         """Save the key typed in the form; warn (never fail silently) if there is none."""
@@ -249,51 +233,95 @@ class GitHubAutomationApp(tk.Tk):
             log.info("Saved new GROQ_API_KEY to .env")
         if llm._setting("GROQ_API_KEY"):
             return True
-        log.info("README run blocked: no GROQ_API_KEY")
+        log.info("Run blocked: no GROQ_API_KEY")
         self._show_output("❌ Groq API key missing – nothing was sent to GitHub.")
         messagebox.showwarning(
             "Groq API key needed",
             "AI README writing needs a free Groq API key.\n\n"
             "1. Open https://console.groq.com/keys and create a key\n"
-            "2. Paste it in the 'Groq API key' field and click Run again",
+            "2. Paste it in the 'Groq API key' field and click Run again\n\n"
+            "Or clear the README prompt to use a simple template.",
         )
         return False
 
-    def _start_readme_job(self, payload, enhance: bool):
-        self.run_btn.state(["disabled"])
+    def _progress_text(self, command, payload, enhance: bool) -> str:
         if enhance:
-            self._show_output("⏳ Reading the repo and enhancing your prompt…")
-        elif payload.user_prompt:
-            self._show_output("⏳ Reading the repo and writing README files with AI… this can take a minute.")
-        else:
-            self._show_output("⏳ Generating template README files…")
+            return "⏳ Reading the repo and enhancing your prompt…"
+        if command.name == "generate_readmes":
+            if payload.user_prompt:
+                return "⏳ Reading the repo and writing README files with AI… this can take a minute."
+            return "⏳ Generating template README files…"
+        if command.name == "create_repo" and payload.auto_init:
+            return "⏳ Creating the repository and writing its README" + (" with AI…" if _ai_prompt(payload) else "…")
+        return f"⏳ Running {command.name}…"
+
+    def _start_job(self, command, payload, enhance: bool = False):
+        self.run_btn.state(["disabled"])
+        self._show_output(self._progress_text(command, payload, enhance))
+        token = self.token
 
         async def job():
-            mcp = MCPServer(token=self.token)
+            mcp = MCPServer(token=token)
             try:
                 if enhance:
                     payload.user_prompt = await mcp.enhance_readme_prompt(payload)
                     self._events.put(("enhanced", payload.user_prompt))
-                return await mcp.generate_and_push_readmes(payload)
+                return await execute(mcp, command, payload)
             finally:
                 await mcp.close()
 
         def worker():
-            log.info("README run started: %s/%s branch=%s prompt=%s enhance=%s pr=%s overwrite=%s folders=%s",
-                     payload.owner, payload.repo, payload.branch, bool(payload.user_prompt), enhance,
-                     payload.create_pr, payload.overwrite_existing, payload.folder_readmes)
+            # Prompts can be long; log only whether there was one
+            log.info("Run started: %s %s enhance=%s", command.name,
+                     payload.model_dump(exclude=set(PROMPT_FIELDS)), enhance)
             try:
                 result = asyncio.run(job())
-                log.info("README run finished: %s", result)
-                self._events.put(("readme_done", result))
+                log.info("Run finished: %s %s", command.name, result)
+                self._events.put(("job_done", command.name, result))
             except Exception as exc:
-                log.exception("README run failed")
-                self._events.put(("readme_error", str(exc) or type(exc).__name__))
+                log.exception("Run failed: %s", command.name)
+                self._events.put(("job_error", str(exc) or type(exc).__name__))
 
         threading.Thread(target=worker, daemon=True).start()
 
+    def _show_result(self, name: str, result):
+        text = json.dumps(to_jsonable(result), indent=2)
+        if name == "generate_readmes":
+            if result.skipped_files:
+                text += "\n\nℹ️ Skipped because a README already exists – tick 'Overwrite existing' to replace them."
+            if result.note:
+                text += f"\n\nℹ️ {result.note}"
+            self._show_output(text)
+            # Always tell the user plainly what happened
+            note = f"\n\n{result.note}" if result.note else ""
+            if result.pr_url:
+                messagebox.showinfo("Done", f"Created {len(result.created_files)} README file(s) in a Pull Request:\n\n{result.pr_url}\n\nThey appear on your main branch only after you merge the PR.")
+            elif result.created_files:
+                messagebox.showinfo("Done", "Committed README file(s) to the branch:\n\n" + "\n".join(result.created_files) + note)
+            else:
+                messagebox.showwarning("Nothing written", "No README was created.\n\n" + (
+                    "All of these already exist: " + ", ".join(result.skipped_files) + "\nTick 'Overwrite existing' to replace them."
+                    if result.skipped_files else
+                    "No folder with code files was found. Write a README prompt to get a root README."
+                ))
+        elif name == "create_repo":
+            self._show_output(text)
+            lines = [f"Repository created:\n{result.html_url or result.repo.name}"]
+            if result.readme:
+                lines.append(f"README: {result.readme} committed.")
+            if result.readme_note:
+                lines.append(f"Note: {result.readme_note}")
+            if result.readme_error:
+                lines.append(f"README could not be written: {result.readme_error}")
+                messagebox.showwarning("Repository created, README failed", "\n\n".join(lines))
+            else:
+                messagebox.showinfo("Done", "\n\n".join(lines))
+        else:
+            self._show_output(text)
+
     # -------------------------------------------------------------------
-    # When the selected command changes, rebuild the input widgets.
+    # When the selected command changes, rebuild the input widgets
+    # from the command's input model.
     # -------------------------------------------------------------------
     def _clear_inputs(self):
         for widget in self.inputs_container.winfo_children():
@@ -302,23 +330,20 @@ class GitHubAutomationApp(tk.Tk):
 
     def _command_changed(self, cmd: str):
         self._clear_inputs()
-        # Helper to create a labelled entry
-        def add_entry(label, var_name, default="", show=""):
+        command = get_command(cmd)
+        self.cmd_help_var.set(command.description)
+
+        def labelled_row(label, fill="x", expand=False):
             frame = ttk.Frame(self.inputs_container)
-            frame.pack(fill="x", pady=2, padx=5)
-            ttk.Label(frame, text=label, width=20).pack(side="left")
-            entry = ttk.Entry(frame, show=show)
+            frame.pack(fill=fill, expand=expand, pady=2, padx=5)
+            ttk.Label(frame, text=label, width=32).pack(side="left", anchor="n")
+            return frame
+
+        def add_entry(label, var_name, default="", show=""):
+            entry = ttk.Entry(labelled_row(label), show=show)
             entry.pack(side="left", fill="x", expand=True)
             entry.insert(0, default)
             self.input_widgets[var_name] = entry
-
-        def add_text(label, var_name, height=6):
-            frame = ttk.Frame(self.inputs_container)
-            frame.pack(fill="both", expand=True, pady=2, padx=5)
-            ttk.Label(frame, text=label, width=20).pack(side="left", anchor="n")
-            box = scrolledtext.ScrolledText(frame, wrap="word", height=height, font=("Consolas", 10))
-            box.pack(side="left", fill="both", expand=True)
-            self.input_widgets[var_name] = box
 
         def add_checkbox(label, var_name, default=False):
             var = tk.BooleanVar(value=default)
@@ -326,142 +351,69 @@ class GitHubAutomationApp(tk.Tk):
             chk.pack(anchor="w", pady=2, padx=5)
             self.input_widgets[var_name] = var
 
-        if cmd == "create_repo":
-            add_entry("Repository name", "name")
-            add_entry("Description", "description")
-            add_checkbox("Private", "private")
-            add_checkbox("Auto‑init", "auto_init", default=True)
-        elif cmd == "get_repo":
-            add_entry("Owner", "owner")
-            add_entry("Repo", "repo")
-        elif cmd == "list_repos":
-            add_entry("Visibility (all/public/private)", "visibility", default="all")
-            add_entry("Limit", "limit", default="30")
-        elif cmd == "update_repo":
-            add_entry("Owner", "owner")
-            add_entry("Repo", "repo")
-            add_entry("New name (optional)", "new_name")
-            add_entry("Description (optional)", "description")
-            add_checkbox("Private", "private")
-        elif cmd == "delete_repo":
-            add_entry("Owner", "owner")
-            add_entry("Repo", "repo")
-            add_checkbox("Confirm deletion", "confirm")
-        elif cmd == "generate_readmes":
-            add_entry("Owner", "owner")
-            add_entry("Repo", "repo")
-            add_entry("Branch (optional)", "branch")
-            add_text("README prompt (optional)\n– leave empty for\nsimple templates", "prompt")
-            add_entry("Groq API key (for AI)", "groq_key", default=llm._setting("GROQ_API_KEY") or "", show="*")
-            add_checkbox("Enhance prompt with AI", "enhance", default=True)
-            add_checkbox("AI: also write a README in every code folder (slow on Groq free tier)", "folders")
-            add_checkbox("Overwrite existing", "overwrite")
-            add_checkbox("Create PR", "pr")
+        for spec in field_specs(command.input_model):
+            if spec.kind == "bool":
+                add_checkbox(spec.label, spec.name, default=bool(spec.gui_default))
+            elif spec.choices:
+                # An empty choice means "leave unchanged"
+                values = ([""] if spec.nullable else []) + spec.choices
+                box = ttk.Combobox(labelled_row(spec.label), values=values, state="readonly")
+                box.pack(side="left", fill="x", expand=True)
+                box.set("" if spec.default is None else str(spec.default))
+                self.input_widgets[spec.name] = box
+            elif spec.multiline:
+                box = scrolledtext.ScrolledText(labelled_row(spec.label, "both", True), wrap="word", height=6, font=("Consolas", 10))
+                box.pack(side="left", fill="both", expand=True)
+                self.input_widgets[spec.name] = box
+            else:
+                add_entry(spec.label, spec.name, default="" if spec.default is None else str(spec.default))
+            if spec.name in PROMPT_FIELDS:
+                add_entry("Groq API key (for AI)", "groq_key", default=llm._setting("GROQ_API_KEY") or "", show="*")
+                if command.name == "generate_readmes":
+                    add_checkbox("Enhance prompt with AI", "enhance", default=True)
 
     # -------------------------------------------------------------------
-    # Collect values, call the appropriate async method, and display output.
+    # Collect values, validate them with the command's model, run it.
     # -------------------------------------------------------------------
-    def _run_command(self):
-        cmd = self.command_var.get()
-        # Gather values from widgets
-        def get_val(name):
-            w = self.input_widgets.get(name)
+    def _collect(self, command) -> dict:
+        data = {}
+        for spec in field_specs(command.input_model):
+            w = self.input_widgets.get(spec.name)
             if isinstance(w, tk.BooleanVar):
-                return w.get()
-            if isinstance(w, tk.Text):
-                return w.get("1.0", tk.END).strip()
-            return w.get().strip() if w else None
+                data[spec.name] = w.get()
+                continue
+            value = w.get("1.0", tk.END).strip() if isinstance(w, tk.Text) else w.get().strip()
+            # Empty means "use the default" / "keep as is"
+            if value:
+                data[spec.name] = value
+        return data
 
-        log.info("Run clicked: %s", cmd)
+    def _run_command(self):
+        command = get_command(self.command_var.get())
+        log.info("Run clicked: %s", command.name)
         if not self.token:
             log.info("Run blocked: not logged in")
             messagebox.showwarning("Login required", "Please click LOGIN first.")
             return
-
-        if cmd == "generate_readmes":
-            if not get_val("owner") or not get_val("repo"):
-                messagebox.showwarning("Missing input", "Owner and Repo are required.")
-                return
-            prompt = get_val("prompt") or None
-            if prompt and not self._ensure_groq_key():
-                return
-            payload = GenerateReadmeInput(
-                owner=get_val("owner"),
-                repo=get_val("repo"),
-                branch=get_val("branch") or None,
-                overwrite_existing=get_val("overwrite"),
-                create_pr=get_val("pr"),
-                user_prompt=prompt,
-                # Template mode is all about folder READMEs; in AI mode it's opt-in.
-                folder_readmes=get_val("folders") if prompt else True,
-            )
-            self._start_readme_job(payload, enhance=bool(prompt) and get_val("enhance"))
+        try:
+            payload = build_payload(command, self._collect(command))
+        except ValidationError as exc:
+            messagebox.showwarning("Missing or invalid input", format_validation_error(exc))
             return
 
-        # Build payloads per command
-        mcp = MCPServer(token=self.token)
-        try:
-            result = None
-
-            if cmd == "create_repo":
-                payload = CreateRepoInput(
-                    name=get_val("name"),
-                    description=get_val("description") or "",
-                    private=get_val("private"),
-                    auto_init=get_val("auto_init"),
-                )
-                result = asyncio.run(mcp.create_repo(payload))
-            elif cmd == "get_repo":
-                payload = RepoIdentifier(owner=get_val("owner"), repo=get_val("repo"))
-                result = asyncio.run(mcp.get_repo(payload))
-            elif cmd == "list_repos":
-                payload = ListReposInput(
-                    visibility=get_val("visibility") or "all",
-                    limit=int(get_val("limit") or 30),
-                )
-                result = asyncio.run(mcp.list_repos(payload))
-            elif cmd == "update_repo":
-                payload = UpdateRepoInput(
-                    owner=get_val("owner"),
-                    repo=get_val("repo"),
-                    new_name=get_val("new_name") or None,
-                    description=get_val("description") or None,
-                    private=get_val("private") if get_val("private") is not None else None,
-                )
-                result = asyncio.run(mcp.update_repo(payload))
-            elif cmd == "delete_repo":
-                if not get_val("confirm"):
-                    messagebox.showwarning("Confirm", "Tick 'Confirm deletion' to delete the repository.")
-                    return
-                payload = DeleteRepoInput(
-                    owner=get_val("owner"),
-                    repo=get_val("repo"),
-                    confirm=get_val("confirm"),
-                )
-                # The MCP method returns a dict status
-                result = asyncio.run(mcp.delete_repo(payload))
-            else:
-                messagebox.showerror("Error", f"Unknown command: {cmd}")
+        if command.name == "generate_readmes" and not payload.user_prompt:
+            # Template mode is all about folder READMEs; in AI mode it's opt-in.
+            payload.folder_readmes = True
+        if _ai_prompt(payload) and not self._ensure_groq_key():
+            return
+        if command.destructive:
+            if not getattr(payload, "confirm", True):
+                messagebox.showwarning("Confirm", "Tick 'Confirm deletion' to run this command.")
                 return
-
-            # Display result nicely
-            self.output_text.delete("1.0", tk.END)
-            if isinstance(result, list):
-                pretty = json.dumps([r.dict() for r in result], indent=2)
-            elif hasattr(result, "dict"):
-                pretty = json.dumps(result.dict(), indent=2)
-            else:
-                # For simple dicts returned by delete_repo
-                pretty = json.dumps(result, indent=2)
-            self.output_text.insert(tk.END, pretty)
-        except Exception as e:
-            messagebox.showerror("Error", str(e))
-        finally:
-            # Ensure client resources are closed
-            try:
-                asyncio.run(mcp.close())
-            except Exception:
-                pass
+            if not messagebox.askyesno("Are you sure?", f"{command.name} cannot be undone.\n\nContinue?"):
+                return
+        enhance = command.name == "generate_readmes" and bool(payload.user_prompt) and self.input_widgets["enhance"].get()
+        self._start_job(command, payload, enhance)
 
 # ---------------------------------------------------------------------------
 # Entry point
