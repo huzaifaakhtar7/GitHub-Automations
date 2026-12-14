@@ -50,7 +50,7 @@ cp .env.example .env        # Windows: copy .env.example .env
 GITHUB_TOKEN=
 GITHUB_CLIENT_ID=
 GROQ_API_KEY=
-GROQ_MODEL=llama-3.3-70b-versatile
+GROQ_MODEL=openai/gpt-oss-120b
 ```
 
 | Variable | What to put there |
@@ -58,7 +58,7 @@ GROQ_MODEL=llama-3.3-70b-versatile
 | `GITHUB_TOKEN` | Leave it empty. **LOGIN** (or the device flow on the CLI) fills it in. |
 | `GITHUB_CLIENT_ID` | The Client ID of your GitHub OAuth App (next section). Required for login. |
 | `GROQ_API_KEY` | Your Groq key. Needed only for AI READMEs and plain-English commands. You can also paste it into the GUI form. |
-| `GROQ_MODEL` | Optional. Defaults to `llama-3.3-70b-versatile`. |
+| `GROQ_MODEL` | Optional. Defaults to `openai/gpt-oss-120b`. |
 
 Values set as real environment variables take priority over `.env`.
 

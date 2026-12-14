@@ -5,7 +5,7 @@ from groq import Groq
 from src.github_auth import _setting
 
 # Groq retired mixtral-8x7b-32768; override with GROQ_MODEL in .env if needed.
-DEFAULT_MODEL = "llama-3.3-70b-versatile"
+DEFAULT_MODEL = "openai/gpt-oss-120b"
 
 
 def get_client() -> Groq:
