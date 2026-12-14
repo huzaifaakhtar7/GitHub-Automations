@@ -1,0 +1,9 @@
+# Secrets – GitHub token and Groq API key live here
+.env
+
+# Run logs from the GUI
+logs/
+
+__pycache__/
+*.pyc
+.pytest_cache/
