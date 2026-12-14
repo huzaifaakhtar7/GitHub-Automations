@@ -6,7 +6,9 @@ from typing import List, Optional
 
 from pydantic import ValidationError
 
-from src.commands import COMMANDS, build_payload, execute, field_specs, format_validation_error, get_command, to_jsonable
+from src.commands import (
+    COMMANDS, build_payload, confirm_message, execute, field_specs, format_validation_error, get_command, to_jsonable,
+)
 from src.github_auth import get_token, start_device_flow
 from src.mcp_server import MCPServer
 
@@ -51,7 +53,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
         print(f"❌ Invalid arguments: {format_validation_error(exc)}")
         return
     if command.destructive and not getattr(payload, "confirm", False):
-        answer = input(f"⚠️  {command.name} cannot be undone. Type 'YES' to proceed: ")
+        answer = input(f"⚠️  {confirm_message(command, payload)}. Type 'YES' to proceed: ")
         if answer.strip().upper() != "YES":
             print("🚫 Cancelled.")
             return

@@ -6,7 +6,9 @@ from typing import Any, Dict, Optional
 from pydantic import ValidationError
 
 from src import llm
-from src.commands import Command, build_payload, describe_commands, execute, format_validation_error, get_command, to_jsonable
+from src.commands import (
+    Command, build_payload, confirm_message, describe_commands, execute, format_validation_error, get_command, to_jsonable,
+)
 from src.github_auth import get_token, start_device_flow
 from src.mcp_server import MCPServer
 
@@ -61,12 +63,14 @@ class GroqAgent:
             "Use only these tools and arguments:\n"
             f"{describe_commands()}\n"
             "If the request is ambiguous, choose the most likely tool and fill in the arguments you can infer. "
-            "Leave out optional arguments the user did not mention."
+            "Leave out optional arguments the user did not mention. "
+            "Never set confirm yourself – destructive tools are confirmed by the user."
         )
 
     async def _llm_plan(self, user_prompt: str) -> Dict[str, Any]:
         """Ask Groq to emit a JSON plan ({"tool": ..., "args": {...}})."""
-        raw = await asyncio.to_thread(llm.chat, self.system_prompt(), user_prompt, 400, 0.0)
+        # Room for write_file plans that carry file content
+        raw = await asyncio.to_thread(llm.chat, self.system_prompt(), user_prompt, 1500, 0.0)
         return parse_plan(raw)
 
     async def _safety_check(self, command: Command, args: Dict[str, Any]) -> bool:
@@ -76,7 +80,11 @@ class GroqAgent:
         """
         if command.destructive:
             print(f"⚠️  DESTRUCTIVE ACTION REQUESTED: {command.name}")
-            print(f"Repository: {args.get('owner')}/{args.get('repo')}")
+            try:
+                print(confirm_message(command, build_payload(command, args)))
+            except Exception:
+                # Bad arguments are reported after confirmation; show the raw ones here
+                print(f"Arguments: {json.dumps(args)}")
             confirm = input("Type 'YES' to confirm: ")
             return confirm.strip().upper() == "YES"
         return True

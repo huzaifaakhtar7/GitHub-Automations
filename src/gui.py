@@ -5,12 +5,15 @@ import queue
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk, scrolledtext, messagebox
+from tkinter import ttk, scrolledtext, messagebox, filedialog
 
 from pydantic import ValidationError
 
-from src.commands import COMMANDS, build_payload, execute, field_specs, format_validation_error, get_command, to_jsonable
-from src.mcp_server import MCPServer
+from src.commands import (
+    COMMANDS, GROUPS, build_payload, commands_in, confirm_message, execute, field_specs,
+    format_validation_error, get_command, to_jsonable,
+)
+from src.mcp_server import MCPServer, NoInput
 from src import llm
 from src.github_auth import (
     get_stored_token,
@@ -38,6 +41,19 @@ def _setup_logging() -> None:
     log.setLevel(logging.INFO)
 
 
+class _QueueLogHandler(logging.Handler):
+    """Mirrors log records into the app's event queue for the live log pane (any thread)."""
+
+    def __init__(self, events: "queue.Queue"):
+        super().__init__()
+        self.events = events
+        self.setFormatter(logging.Formatter("%(asctime)s %(message)s", "%H:%M:%S"))
+
+    def emit(self, record):
+        # Tracebacks stay in the log file; one line per record here
+        self.events.put(("log", self.format(record).splitlines()[0]))
+
+
 def _ai_prompt(payload) -> str:
     """The LLM prompt this run will use, or "" when it uses no AI."""
     if getattr(payload, "user_prompt", None):
@@ -63,6 +79,10 @@ class GitHubAutomationApp(tk.Tk):
         # Background threads report back through this queue; only the
         # Tk main loop touches widgets.
         self._events = queue.Queue()
+        self._log_handler = _QueueLogHandler(self._events)
+        log.addHandler(self._log_handler)
+        # Dropdown values loaded from GitHub (e.g. .gitignore templates), by command name
+        self._choices_cache = {}
 
         self._build_ui()
         self.after(100, self._process_events)
@@ -101,20 +121,22 @@ class GitHubAutomationApp(tk.Tk):
         self.reopen_btn = ttk.Button(self.code_frame, text="Open browser again")
         self.reopen_btn.pack(side="left", padx=5)
 
-        # Command selector – every command from the registry
-        cmd_frame = ttk.Frame(self)
-        cmd_frame.pack(pady=5, fill="x", padx=20)
-        ttk.Label(cmd_frame, text="Command:", font=("Helvetica", 12)).pack(side="left")
-        cmd_menu = ttk.OptionMenu(
-            cmd_frame,
-            self.command_var,
-            self.command_var.get(),
-            *[c.name for c in COMMANDS],
-            command=self._command_changed,
-        )
-        cmd_menu.pack(side="left", padx=10)
+        # Command selector – one tab per group, one button per registry command
+        self.group_tabs = ttk.Notebook(self)
+        self.group_tabs.pack(pady=5, fill="x", padx=20)
+        self._tab_groups = {}
+        for group in GROUPS:
+            page = ttk.Frame(self.group_tabs, padding=5)
+            self.group_tabs.add(page, text=group)
+            self._tab_groups[str(page)] = group
+            for i, command in enumerate(commands_in(group)):
+                ttk.Radiobutton(
+                    page, text=command.name, value=command.name, variable=self.command_var, style="Toolbutton",
+                    command=lambda: self._command_changed(self.command_var.get()),
+                ).grid(row=i // 7, column=i % 7, sticky="ew", padx=2, pady=2)
+        self.group_tabs.bind("<<NotebookTabChanged>>", self._tab_changed)
         self.cmd_help_var = tk.StringVar()
-        ttk.Label(cmd_frame, textvariable=self.cmd_help_var, foreground="#555").pack(side="left", padx=10)
+        ttk.Label(self, textvariable=self.cmd_help_var, foreground="#555").pack(fill="x", padx=25)
 
         # Dynamic inputs area
         self.inputs_container = ttk.LabelFrame(self, text="Parameters")
@@ -131,6 +153,12 @@ class GitHubAutomationApp(tk.Tk):
             output_frame, wrap="word", height=15, font=("Consolas", 10)
         )
         self.output_text.pack(fill="both", expand=True)
+
+        # Live log of what the app is doing (also written to logs/gui.log)
+        log_frame = ttk.LabelFrame(self, text="Activity log")
+        log_frame.pack(pady=(0, 10), fill="x", padx=20)
+        self.log_text = scrolledtext.ScrolledText(log_frame, wrap="none", height=5, font=("Consolas", 9), state="disabled")
+        self.log_text.pack(fill="x")
 
         # Initialise fields for the default command
         self._command_changed(self.command_var.get())
@@ -165,6 +193,10 @@ class GitHubAutomationApp(tk.Tk):
                 self.code_frame.pack_forget()
                 self.status_var.set(f"✅ Logged in as {username}" if username else "✅ Logged in")
                 self.login_btn.state(["!disabled"])
+                # Fill dropdowns that need GitHub data now that we can call it
+                for spec in field_specs(get_command(self.command_var.get()).input_model):
+                    if spec.choices_from and spec.name in self.input_widgets:
+                        self._load_choices(spec.choices_from, self.input_widgets[spec.name])
             elif kind == "token_invalid":
                 self.token = None
                 self.status_var.set("Saved login expired – click LOGIN")
@@ -181,6 +213,16 @@ class GitHubAutomationApp(tk.Tk):
                 self.run_btn.state(["!disabled"])
                 self._show_output(f"❌ {event[1]}")
                 messagebox.showerror("Error", event[1])
+            elif kind == "log":
+                self.log_text.configure(state="normal")
+                self.log_text.insert(tk.END, event[1] + "\n")
+                self.log_text.see(tk.END)
+                self.log_text.configure(state="disabled")
+            elif kind == "choices":
+                self._choices_cache[event[1]] = event[2]
+                for box in event[3]:
+                    if box.winfo_exists():
+                        box.configure(values=event[2])
             elif kind == "error":
                 self.code_frame.pack_forget()
                 self.login_btn.state(["!disabled"])
@@ -286,7 +328,9 @@ class GitHubAutomationApp(tk.Tk):
 
     def _show_result(self, name: str, result):
         text = json.dumps(to_jsonable(result), indent=2)
-        if name == "generate_readmes":
+        if name == "read_file":
+            self._show_output(f"── {result.path} ({result.size:,} bytes, sha {result.sha[:7]}) ──\n\n{result.content}")
+        elif name == "generate_readmes":
             if result.skipped_files:
                 text += "\n\nℹ️ Skipped because a README already exists – tick 'Overwrite existing' to replace them."
             if result.note:
@@ -311,9 +355,14 @@ class GitHubAutomationApp(tk.Tk):
                 lines.append(f"README: {result.readme} committed.")
             if result.readme_note:
                 lines.append(f"Note: {result.readme_note}")
-            if result.readme_error:
-                lines.append(f"README could not be written: {result.readme_error}")
-                messagebox.showwarning("Repository created, README failed", "\n\n".join(lines))
+            if result.extra_files:
+                lines.append("Also added: " + ", ".join(result.extra_files))
+            if result.readme_error or result.extra_files_error:
+                if result.readme_error:
+                    lines.append(f"README could not be written: {result.readme_error}")
+                if result.extra_files_error:
+                    lines.append(f"File could not be added: {result.extra_files_error}")
+                messagebox.showwarning("Repository created with problems", "\n\n".join(lines))
             else:
                 messagebox.showinfo("Done", "\n\n".join(lines))
         else:
@@ -328,10 +377,48 @@ class GitHubAutomationApp(tk.Tk):
             widget.destroy()
         self.input_widgets.clear()
 
+    def _tab_changed(self, _event=None):
+        group = self._tab_groups.get(self.group_tabs.select())
+        if group and get_command(self.command_var.get()).group != group:
+            self.command_var.set(commands_in(group)[0].name)
+            self._command_changed(self.command_var.get())
+
+    def _load_choices(self, source: str, box):
+        """Fill an editable dropdown from a list command (e.g. list_licenses) in the background."""
+        if source in self._choices_cache:
+            box.configure(values=self._choices_cache[source])
+            return
+        if not self.token:
+            return  # loaded after login
+        token, command = self.token, get_command(source)
+
+        async def fetch():
+            mcp = MCPServer(token=token)
+            try:
+                return await execute(mcp, command, NoInput())
+            finally:
+                await mcp.close()
+
+        def worker():
+            try:
+                items = asyncio.run(fetch())
+            except Exception as exc:
+                log.info("Could not load %s: %s", source, exc)
+                return
+            # Licenses come back as objects – their key is what create_repo takes
+            values = [item if isinstance(item, str) else item.key for item in items]
+            self._events.put(("choices", source, values, [box]))
+
+        threading.Thread(target=worker, daemon=True).start()
+
     def _command_changed(self, cmd: str):
         self._clear_inputs()
         command = get_command(cmd)
-        self.cmd_help_var.set(command.description)
+        self.cmd_help_var.set(command.description + ("   ⚠️ destructive" if command.destructive else ""))
+        # Keep the tab in step when the command is picked some other way
+        for tab, group in self._tab_groups.items():
+            if group == command.group and self.group_tabs.select() != tab:
+                self.group_tabs.select(tab)
 
         def labelled_row(label, fill="x", expand=False):
             frame = ttk.Frame(self.inputs_container)
@@ -351,9 +438,34 @@ class GitHubAutomationApp(tk.Tk):
             chk.pack(anchor="w", pady=2, padx=5)
             self.input_widgets[var_name] = var
 
+        def browse(entry):
+            path = filedialog.askopenfilename(parent=self)
+            if path:
+                entry.delete(0, tk.END)
+                entry.insert(0, path)
+
         for spec in field_specs(command.input_model):
             if spec.kind == "bool":
                 add_checkbox(spec.label, spec.name, default=bool(spec.gui_default))
+            elif spec.choices_from:
+                # Editable: the list loads from GitHub, but any name can be typed
+                box = ttk.Combobox(labelled_row(spec.label))
+                box.pack(side="left", fill="x", expand=True)
+                self.input_widgets[spec.name] = box
+                self._load_choices(spec.choices_from, box)
+            elif spec.file:
+                row = labelled_row(spec.label)
+                entry = ttk.Entry(row)
+                entry.pack(side="left", fill="x", expand=True)
+                ttk.Button(row, text="Browse…", command=lambda e=entry: browse(e)).pack(side="left", padx=5)
+                self.input_widgets[spec.name] = entry
+            elif spec.kind == "int" and not spec.nullable:
+                box = ttk.Spinbox(labelled_row(spec.label), from_=0, to=1_000_000, increment=1)
+                box.pack(side="left")
+                box.set(str(spec.default if spec.default is not None else 0))
+                self.input_widgets[spec.name] = box
+            elif spec.kind == "list":
+                add_entry(spec.label + " (comma-separated)", spec.name, default=", ".join(spec.default or []))
             elif spec.choices:
                 # An empty choice means "leave unchanged"
                 values = ([""] if spec.nullable else []) + spec.choices
@@ -362,7 +474,10 @@ class GitHubAutomationApp(tk.Tk):
                 box.set("" if spec.default is None else str(spec.default))
                 self.input_widgets[spec.name] = box
             elif spec.multiline:
-                box = scrolledtext.ScrolledText(labelled_row(spec.label, "both", True), wrap="word", height=6, font=("Consolas", 10))
+                # File content gets a bigger editor box that does not wrap lines
+                editor = spec.name == "content"
+                box = scrolledtext.ScrolledText(labelled_row(spec.label, "both", True), wrap="none" if editor else "word",
+                                                height=14 if editor else 6, font=("Consolas", 10), undo=editor)
                 box.pack(side="left", fill="both", expand=True)
                 self.input_widgets[spec.name] = box
             else:
@@ -382,9 +497,15 @@ class GitHubAutomationApp(tk.Tk):
             if isinstance(w, tk.BooleanVar):
                 data[spec.name] = w.get()
                 continue
-            value = w.get("1.0", tk.END).strip() if isinstance(w, tk.Text) else w.get().strip()
+            if isinstance(w, tk.Text):
+                value = w.get("1.0", "end-1c")
+                # File content is written exactly as typed; other boxes are trimmed
+                if spec.name != "content":
+                    value = value.strip()
+            else:
+                value = w.get().strip()
             # Empty means "use the default" / "keep as is"
-            if value:
+            if value.strip():
                 data[spec.name] = value
         return data
 
@@ -408,9 +529,12 @@ class GitHubAutomationApp(tk.Tk):
             return
         if command.destructive:
             if not getattr(payload, "confirm", True):
-                messagebox.showwarning("Confirm", "Tick 'Confirm deletion' to run this command.")
+                title = command.input_model.model_fields["confirm"].title
+                messagebox.showwarning("Confirm", f"Tick '{title}' to run this command.")
                 return
-            if not messagebox.askyesno("Are you sure?", f"{command.name} cannot be undone.\n\nContinue?"):
+            action = confirm_message(command, payload)
+            if not messagebox.askyesno("Are you sure?", f"{action}?\n\nThis cannot be undone. Continue?", icon="warning"):
+                log.info("Cancelled at confirmation: %s", action)
                 return
         enhance = command.name == "generate_readmes" and bool(payload.user_prompt) and self.input_widgets["enhance"].get()
         self._start_job(command, payload, enhance)

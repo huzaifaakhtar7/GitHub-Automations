@@ -1,10 +1,13 @@
 # GitHub Automation Engine
 
-A Python tool for managing your GitHub repositories, from a desktop GUI, the command line, or plain-English commands. It can create, read, update, list and delete repositories, and it can write README files for a repository automatically, either from simple templates or with AI (Groq LLM) that reads the repo's code.
+A Python tool for managing your GitHub repositories, from a desktop GUI, the command line, or plain-English commands. It manages repositories, branches, files and collaborators, and it can write README files for a repository automatically, either from simple templates or with AI (Groq LLM) that reads the repo's code.
 
 ## Features
 
-- **Repository management:** create, get, list, update (rename, description, visibility) and delete repositories.
+- **Repository management:** create (with optional `.gitignore` and license), get, list, update (rename, description, visibility), fork, archive / unarchive, transfer and delete repositories, and set topics.
+- **Branches:** list, create, rename, delete, set the default branch, and protect branches (required reviews, status checks, force pushes).
+- **Files:** list folders, read, write (create or update), upload from your computer, and delete files, each as a commit.
+- **Collaborators:** list, invite with a permission, remove, and manage pending invitations.
 - **A real README for every new repo:** `create_repo` adds a README by default: a template with the description and clone steps, or an AI-written one when you give a README prompt. (See [README behaviour](#readme-behaviour).)
 - **README generator for existing repos:**
   - **Template mode:** with no prompt, it writes a root README (description, code folders, clone steps) and a simple README for each folder that contains code.
@@ -13,7 +16,7 @@ A Python tool for managing your GitHub repositories, from a desktop GUI, the com
   - Leaves existing READMEs alone unless you choose **Overwrite existing**.
   - Never sends files that may hold secrets (`.env`, `*.pem`, `*.key`, `*secret*`, `*credential*` and similar) to the LLM.
 - **GitHub login with OAuth device flow:** no need to create a token by hand. The app opens the browser, shows a code, and saves the token to `.env` when you authorize.
-- **Safety checks:** deleting a repository always needs an explicit `YES` confirmation.
+- **Safety checks:** destructive commands (`delete_repo`, `archive_repo`, `transfer_repo`, `delete_branch`, `unprotect_branch`, `delete_file`, `remove_collaborator`) always need an explicit confirmation that names the exact repo, branch, file or user. The default branch and protected branches are never deleted.
 - **Robust API client:** follows pagination, waits out GitHub rate limits, and retries temporary server errors.
 - **Three ways to use it:** a Tkinter desktop GUI, a CLI, and a natural-language agent. All three are built from one command registry (`src/commands.py`).
 
@@ -76,7 +79,7 @@ On the first login GitHub asks you to approve the scopes `repo` and `delete_repo
 
 ## README behaviour
 
-- **New repositories:** `create_repo` always creates the repo empty (`auto_init=false` is sent to GitHub) and then commits **its own** `README.md`:
+- **New repositories:** `create_repo` always creates the repo empty (`auto_init=false` is sent to GitHub) and then commits **its own** `README.md`, followed by `.gitignore` and `LICENSE` if you chose a template (`gitignore_template=Python`, `license_template=mit`). Template names are checked before the repository is created, so a typo doesn't leave a half-made repo. The README:
   - no README prompt: a template with the name, description and `git clone` steps.
   - with a README prompt: an AI-written README. If the AI call fails (for example, no Groq key), the template is used and the result says why (`readme_note`).
   - If writing the README fails, the repo is still created and the error is reported (`readme_error`).
@@ -95,8 +98,20 @@ python main.py
 ```
 
 1. Click **LOGIN**. The browser opens and the app shows a code. Paste it into the GitHub page and click Authorize.
-2. Pick a command from the **Command** menu: `create_repo`, `get_repo`, `list_repos`, `update_repo`, `delete_repo` or `generate_readmes`.
-3. Fill in the parameters and click **Run**. Commands run in the background, so the window stays responsive. The result appears in the **Output** box, and `create_repo` / `generate_readmes` also show a summary dialog with the repo URL and README result.
+2. Pick a tab and a command:
+
+   | Tab | Commands |
+   | --- | --- |
+   | **Repos** | `create_repo`, `get_repo`, `list_repos`, `update_repo`, `delete_repo`, `fork_repo`, `archive_repo`, `unarchive_repo`, `transfer_repo`, `get_topics`, `set_topics`, `list_gitignore_templates`, `list_licenses` |
+   | **Branches** | `list_branches`, `create_branch`, `delete_branch`, `rename_branch`, `set_default_branch`, `protect_branch`, `unprotect_branch`, `get_branch_protection` |
+   | **Files** | `list_files`, `read_file`, `write_file`, `upload_file`, `delete_file` |
+   | **Collaborators** | `list_collaborators`, `add_collaborator`, `remove_collaborator`, `list_invitations`, `cancel_invitation` |
+   | **README** | `generate_readmes` |
+
+3. Fill in the form and click **Run**. Each form is built from the command's input model: text fields, checkboxes, number boxes, dropdowns (permission, visibility, and the `.gitignore` / license lists loaded from GitHub), a text editor for `write_file` content, and a **Browse…** button for `upload_file`. Lists such as topics or status checks are comma-separated.
+4. Commands run in the background, so the window stays responsive. The result appears in the **Output** box (`read_file` shows the file's text there). The **Activity log** shows what the app is doing.
+
+Destructive commands need the **Confirm** box ticked, then a dialog that names exactly what will happen (for example *Delete branch 'dev' of me/app*).
 
 In `update_repo`, leave **Visibility** empty to keep the repository's current visibility.
 
@@ -119,11 +134,59 @@ python main.py generate_readmes <owner> <repo> branch=main overwrite=true pr=tru
 python main.py generate_readmes <owner> <repo> prompt="Add setup steps" folders=false
 ```
 
-If you run `python main.py` with no arguments it starts the GUI. `python -m src.run` with no arguments asks for the command and each parameter interactively.
+`python main.py help` lists every command with its arguments, and `python main.py help <command>` explains one command. If you run `python main.py` with no arguments it starts the GUI. `python -m src.run` with no arguments asks for the command and each parameter interactively.
+
+Destructive commands ask you to type `YES` unless you pass `confirm=true`.
+
+#### Repos
+
+```bash
+python main.py create_repo my-api gitignore_template=Python license_template=mit
+python main.py fork_repo <owner> <repo> name=my-fork
+python main.py archive_repo <owner> <repo>                  # asks for YES
+python main.py transfer_repo <owner> <repo> <new-owner>     # asks for YES
+python main.py set_topics <owner> <repo> topics="python,cli,automation"
+python main.py list_licenses
+```
+
+`set_topics` replaces all topics (`topics=` with nothing removes them). Topics are lower-cased and spaces become hyphens.
+
+#### Branches
+
+```bash
+python main.py create_branch <owner> <repo> feature/login from_branch=develop
+python main.py protect_branch <owner> <repo> main require_pr_reviews=2 require_status_checks="ci,lint"
+python main.py delete_branch <owner> <repo> old-branch      # asks for YES
+```
+
+`create_branch` starts from the default branch unless you give `from_branch`. `delete_branch` refuses the default branch and protected branches (run `unprotect_branch` first). `protect_branch` with `require_pr_reviews=0` doesn't require pull requests.
+
+#### Files
+
+```bash
+python main.py write_file <owner> <repo> docs/notes.md content="# Notes" message="Add notes" branch=dev
+python main.py read_file <owner> <repo> src/app.py
+python main.py upload_file <owner> <repo> local_path=./logo.png repo_path=assets/logo.png
+python main.py delete_file <owner> <repo> old.txt           # asks for YES
+```
+
+`write_file` creates the file or updates it (the current SHA is looked up for you). Without a message the commit is called `Create <path>`, `Update <path>`, `Upload <path>` or `Delete <path>`. `read_file` shows text files up to 1 MB and reports binary or larger files clearly. `upload_file` sends any file up to 25 MB from your computer.
+
+#### Collaborators
+
+```bash
+python main.py add_collaborator <owner> <repo> <username> permission=maintain
+python main.py list_invitations <owner> <repo>
+python main.py cancel_invitation <owner> <repo> username=<username>
+python main.py remove_collaborator <owner> <repo> <username>   # asks for YES
+```
+
+Permissions are `pull`, `triage`, `push` (default), `maintain` and `admin`. `add_collaborator` sends an invitation. If the user already has access, only the permission changes.
 
 ### 3. Command line (flags)
 
 ```bash
+python -m src.cli protect_branch <owner> <repo> main --reviews 2 --checks ci --enforce-admins
 python -m src.cli create_repo my-new-repo -d "My project" --private
 python -m src.cli create_repo my-new-repo --readme-prompt "Mention Docker"
 python -m src.cli create_repo my-new-repo --no-readme
@@ -139,6 +202,8 @@ python -m src.cli --help                     # every command and flag
 python -m src.entry "Create a private repo called pulse-api"
 python -m src.entry "List my public repositories"
 python -m src.entry "Generate README files for <owner>/<repo>"
+python -m src.entry "Protect the main branch of <owner>/<repo> with 2 required reviews"
+python -m src.entry "Invite alice to <owner>/<repo> with write access"
 # or, after pip install:
 github-automation-agent "Make <owner>/<repo> private"
 ```
@@ -146,7 +211,7 @@ github-automation-agent "Make <owner>/<repo> private"
 If no GitHub token is saved, the agent starts the device-flow login first. It then works in four steps:
 
 1. **Plan:** the LLM turns your sentence into a JSON tool call. The tool list it sees is generated from the command registry.
-2. **Safety:** destructive actions such as `delete_repo` ask you to type `YES`. The LLM can't confirm them on its own.
+2. **Safety:** destructive actions such as `delete_repo` or `delete_branch` show exactly what will happen and ask you to type `YES`. The LLM can't confirm them on its own.
 3. **Execute:** the arguments are validated with the command's input model and the matching method runs.
 4. **Verify:** the agent prints a JSON summary of the result.
 
@@ -156,9 +221,9 @@ Commands are defined once in `src/commands.py`:
 
 1. Add a pydantic input model. Its field titles and descriptions become the GUI labels, CLI help and agent docs.
 2. Add an `async` method to `MCPServer` (`src/mcp_server.py`) that takes the model.
-3. Add a `Command(...)` entry to `COMMANDS` (set `destructive=True` if it needs a `YES`).
+3. Add a `Command(...)` entry to `COMMANDS` with its `group` (the GUI tab). For a destructive command set `destructive=True`, give the model a `confirm` field, and set `confirm=` to a message such as `"Delete branch '{name}' of {owner}/{repo}"`.
 
-The command then appears in the GUI menu, both CLIs and the agent.
+The command then appears in the GUI tab, `python main.py help`, both CLIs and the agent.
 
 ## Project structure
 

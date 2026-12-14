@@ -13,7 +13,13 @@ def github(monkeypatch):
     async def request(self, method, url, **kwargs):
         return await fake.request(method, url, **kwargs)
 
+    # The fake returns whole lists; real Link-header paging is tested in test_github_client
+    async def paginate(self, url, params=None, limit=None):
+        items = await fake.request("GET", url, params=params)
+        return items if limit is None else items[:limit]
+
     monkeypatch.setattr(GitHubClient, "request", request)
+    monkeypatch.setattr(GitHubClient, "paginate", paginate)
     monkeypatch.setattr(readme_generator, "PUT_RETRY_DELAY", 0)
     return fake
 

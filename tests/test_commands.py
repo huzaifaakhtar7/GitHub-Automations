@@ -20,8 +20,16 @@ def test_every_command_maps_to_an_mcp_coroutine():
             assert target in command.input_model.model_fields, (command.name, target)
 
 
-def test_only_delete_is_destructive():
-    assert [c.name for c in COMMANDS if c.destructive] == ["delete_repo"]
+def test_destructive_commands():
+    assert {c.name for c in COMMANDS if c.destructive} == {
+        "delete_repo", "archive_repo", "transfer_repo", "delete_branch", "unprotect_branch",
+        "delete_file", "remove_collaborator",
+    }
+    for command in COMMANDS:
+        if command.destructive:
+            # Every destructive command has a confirm field and says exactly what it will do
+            assert "confirm" in command.input_model.model_fields, command.name
+            assert command.confirm and command.aliases.get("yes") == "confirm", command.name
 
 
 def test_build_payload_resolves_aliases():

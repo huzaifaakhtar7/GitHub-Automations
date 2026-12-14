@@ -1,7 +1,9 @@
 import asyncio
+import base64
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
+from urllib.parse import quote
 
 import httpx
 from pydantic import BaseModel, field_validator
@@ -32,7 +34,7 @@ class RepoInfo(BaseModel):
     private: bool = False
     default_branch: str = "main"
     html_url: Optional[str] = None
-    # Add more fields as needed
+    archived: bool = False
 
     @field_validator('owner', mode='before')
     @classmethod
@@ -40,6 +42,94 @@ class RepoInfo(BaseModel):
         if isinstance(v, dict):
             return v.get('login')
         return v
+
+
+class BranchInfo(BaseModel):
+    name: str
+    sha: Optional[str] = None
+    protected: bool = False
+
+
+class BranchProtection(BaseModel):
+    branch: str
+    protected: bool
+    required_approving_review_count: Optional[int] = None  # None = pull requests not required
+    required_status_checks: List[str] = []
+    enforce_admins: bool = False
+    allow_force_pushes: bool = False
+
+
+class FileEntry(BaseModel):
+    path: str
+    type: str  # "file", "dir", "symlink" or "submodule"
+    size: int = 0
+
+
+class FileContent(BaseModel):
+    path: str
+    sha: str
+    size: int
+    content: str
+
+
+class FileCommit(BaseModel):
+    path: str
+    action: str  # "created", "updated" or "deleted"
+    branch: Optional[str] = None
+    commit: Optional[str] = None
+
+
+class Collaborator(BaseModel):
+    login: str
+    permission: Optional[str] = None
+
+
+class Invitation(BaseModel):
+    id: int
+    invitee: Optional[str] = None
+    permission: Optional[str] = None
+    html_url: Optional[str] = None
+
+
+class LicenseInfo(BaseModel):
+    key: str
+    name: str
+    spdx_id: Optional[str] = None
+
+
+def clean_path(path: str) -> str:
+    """Repository path without leading/trailing slashes; Windows backslashes become slashes."""
+    return path.strip().replace("\\", "/").strip("/")
+
+
+def _q(value: str) -> str:
+    """URL-encode a branch name or file path, keeping its slashes."""
+    return quote(value, safe="/")
+
+
+def _branch(data: Dict[str, Any]) -> BranchInfo:
+    return BranchInfo(name=data["name"], sha=(data.get("commit") or {}).get("sha"), protected=data.get("protected", False))
+
+
+def _protection(branch: str, data: Dict[str, Any]) -> BranchProtection:
+    reviews = data.get("required_pull_request_reviews")
+    return BranchProtection(
+        branch=branch,
+        protected=True,
+        required_approving_review_count=None if reviews is None else reviews.get("required_approving_review_count", 0),
+        required_status_checks=(data.get("required_status_checks") or {}).get("contexts", []),
+        enforce_admins=bool((data.get("enforce_admins") or {}).get("enabled")),
+        allow_force_pushes=bool((data.get("allow_force_pushes") or {}).get("enabled")),
+    )
+
+
+def _invitation(data: Dict[str, Any]) -> Invitation:
+    return Invitation(
+        id=data["id"],
+        invitee=(data.get("invitee") or {}).get("login"),
+        permission=data.get("permissions"),
+        html_url=data.get("html_url"),
+    )
 
 
 def next_page_url(link_header: Optional[str]) -> Optional[str]:
@@ -177,6 +267,184 @@ class GitHubClient:
         if not confirm:
             raise ValueError("Deletion requires explicit confirm=True")
         await self.request("DELETE", f"/repos/{owner}/{repo}")
+
+    async def fork_repo(self, owner: str, repo: str, name: Optional[str] = None) -> RepoInfo:
+        payload = {"name": name} if name else {}
+        return RepoInfo(**await self.request("POST", f"/repos/{owner}/{repo}/forks", json=payload))
+
+    async def set_archived(self, owner: str, repo: str, archived: bool) -> RepoInfo:
+        return RepoInfo(**await self.request("PATCH", f"/repos/{owner}/{repo}", json={"archived": archived}))
+
+    async def transfer_repo(self, owner: str, repo: str, new_owner: str) -> RepoInfo:
+        data = await self.request("POST", f"/repos/{owner}/{repo}/transfer", json={"new_owner": new_owner})
+        return RepoInfo(**data)
+
+    async def get_topics(self, owner: str, repo: str) -> List[str]:
+        return (await self.request("GET", f"/repos/{owner}/{repo}/topics")).get("names", [])
+
+    async def set_topics(self, owner: str, repo: str, topics: List[str]) -> List[str]:
+        # PUT replaces the whole list
+        data = await self.request("PUT", f"/repos/{owner}/{repo}/topics", json={"names": topics})
+        return data.get("names", topics)
+
+    async def list_gitignore_templates(self) -> List[str]:
+        return await self.request("GET", "/gitignore/templates")
+
+    async def get_gitignore_template(self, name: str) -> str:
+        return (await self.request("GET", f"/gitignore/templates/{_q(name)}"))["source"]
+
+    async def list_licenses(self) -> List[LicenseInfo]:
+        return [LicenseInfo(**item) for item in await self.paginate("/licenses")]
+
+    async def get_license(self, key: str) -> str:
+        return (await self.request("GET", f"/licenses/{_q(key)}"))["body"]
+
+    # Branches -----------------------------------------------------------------
+    async def list_branches(self, owner: str, repo: str) -> List[BranchInfo]:
+        return [_branch(b) for b in await self.paginate(f"/repos/{owner}/{repo}/branches")]
+
+    async def get_branch(self, owner: str, repo: str, branch: str) -> BranchInfo:
+        return _branch(await self.request("GET", f"/repos/{owner}/{repo}/branches/{_q(branch)}"))
+
+    async def branch_sha(self, owner: str, repo: str, branch: str) -> str:
+        data = await self.request("GET", f"/repos/{owner}/{repo}/git/ref/heads/{_q(branch)}")
+        return data["object"]["sha"]
+
+    async def create_branch(self, owner: str, repo: str, name: str, sha: str) -> BranchInfo:
+        await self.request("POST", f"/repos/{owner}/{repo}/git/refs", json={"ref": f"refs/heads/{name}", "sha": sha})
+        return BranchInfo(name=name, sha=sha)
+
+    async def delete_branch(self, owner: str, repo: str, name: str) -> None:
+        await self.request("DELETE", f"/repos/{owner}/{repo}/git/refs/heads/{_q(name)}")
+
+    async def rename_branch(self, owner: str, repo: str, old: str, new: str) -> BranchInfo:
+        data = await self.request("POST", f"/repos/{owner}/{repo}/branches/{_q(old)}/rename", json={"new_name": new})
+        return _branch(data)
+
+    async def set_default_branch(self, owner: str, repo: str, branch: str) -> RepoInfo:
+        return RepoInfo(**await self.request("PATCH", f"/repos/{owner}/{repo}", json={"default_branch": branch}))
+
+    async def protect_branch(
+        self,
+        owner: str,
+        repo: str,
+        branch: str,
+        review_count: int = 1,
+        status_checks: Optional[List[str]] = None,
+        enforce_admins: bool = False,
+        allow_force_pushes: bool = False,
+    ) -> BranchProtection:
+        # GitHub requires all four top-level rule keys; null switches a rule off.
+        payload = {
+            "required_status_checks": {"strict": True, "contexts": status_checks} if status_checks else None,
+            "enforce_admins": enforce_admins,
+            "required_pull_request_reviews": {"required_approving_review_count": review_count} if review_count else None,
+            "restrictions": None,
+            "allow_force_pushes": allow_force_pushes,
+        }
+        data = await self.request("PUT", f"/repos/{owner}/{repo}/branches/{_q(branch)}/protection", json=payload)
+        return _protection(branch, data)
+
+    async def get_branch_protection(self, owner: str, repo: str, branch: str) -> BranchProtection:
+        try:
+            data = await self.request("GET", f"/repos/{owner}/{repo}/branches/{_q(branch)}/protection")
+        except GitHubAPIError as exc:
+            # A missing branch is a 404 too, so check the message
+            if exc.status_code == 404 and "not protected" in str(exc).lower():
+                return BranchProtection(branch=branch, protected=False)
+            raise
+        return _protection(branch, data)
+
+    async def unprotect_branch(self, owner: str, repo: str, branch: str) -> None:
+        await self.request("DELETE", f"/repos/{owner}/{repo}/branches/{_q(branch)}/protection")
+
+    # Files (Contents API) -----------------------------------------------------
+    async def get_contents(self, owner: str, repo: str, path: str = "", ref: Optional[str] = None) -> Any:
+        path = clean_path(path)
+        url = f"/repos/{owner}/{repo}/contents" + (f"/{_q(path)}" if path else "")
+        return await self.request("GET", url, params={"ref": ref} if ref else None)
+
+    async def list_files(self, owner: str, repo: str, path: str = "", ref: Optional[str] = None) -> List[FileEntry]:
+        data = await self.get_contents(owner, repo, path, ref)
+        items = data if isinstance(data, list) else [data]
+        return [FileEntry(path=i["path"], type=i.get("type", "file"), size=i.get("size", 0)) for i in items]
+
+    async def read_file(self, owner: str, repo: str, path: str, ref: Optional[str] = None) -> FileContent:
+        data = await self.get_contents(owner, repo, path, ref)
+        if isinstance(data, list) or data.get("type", "file") != "file":
+            kind = "directory" if isinstance(data, list) else data.get("type")
+            raise ValueError(f"'{path}' is not a file (it is a {kind})")
+        size = data.get("size", 0)
+        # Files over 1 MB come back without their content
+        if data.get("encoding") == "none" or (size and not data.get("content")):
+            raise ValueError(f"'{path}' is too large to read through the API ({size:,} bytes; the limit is 1 MB)")
+        raw = base64.b64decode(data.get("content", ""))
+        binary_error = ValueError(f"'{path}' is a binary file ({size:,} bytes) and cannot be shown as text")
+        if b"\0" in raw:
+            raise binary_error
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise binary_error from None
+        return FileContent(path=data["path"], sha=data["sha"], size=size, content=text)
+
+    async def file_sha(self, owner: str, repo: str, path: str, ref: Optional[str] = None) -> Optional[str]:
+        """SHA of the file at *path*, or None if it does not exist."""
+        try:
+            data = await self.get_contents(owner, repo, path, ref)
+        except GitHubAPIError as exc:
+            if exc.status_code == 404:
+                return None
+            raise
+        if isinstance(data, list):
+            raise ValueError(f"'{path}' is a directory")
+        return data.get("sha")
+
+    async def put_file(
+        self,
+        owner: str,
+        repo: str,
+        path: str,
+        content: Union[str, bytes],
+        message: str,
+        branch: Optional[str] = None,
+        sha: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Create a file, or update it when *sha* (its current blob SHA) is given."""
+        raw = content.encode("utf-8") if isinstance(content, str) else content
+        body: Dict[str, Any] = {"message": message, "content": base64.b64encode(raw).decode("ascii")}
+        if branch:
+            body["branch"] = branch
+        if sha:
+            body["sha"] = sha
+        return await self.request("PUT", f"/repos/{owner}/{repo}/contents/{_q(clean_path(path))}", json=body)
+
+    async def delete_file(self, owner: str, repo: str, path: str, sha: str, message: str,
+                          branch: Optional[str] = None) -> Dict[str, Any]:
+        body: Dict[str, Any] = {"message": message, "sha": sha}
+        if branch:
+            body["branch"] = branch
+        return await self.request("DELETE", f"/repos/{owner}/{repo}/contents/{_q(clean_path(path))}", json=body)
+
+    # Collaborators ------------------------------------------------------------
+    async def list_collaborators(self, owner: str, repo: str) -> List[Collaborator]:
+        data = await self.paginate(f"/repos/{owner}/{repo}/collaborators")
+        return [Collaborator(login=c["login"], permission=c.get("role_name")) for c in data]
+
+    async def add_collaborator(self, owner: str, repo: str, username: str, permission: str = "push") -> Optional[Invitation]:
+        """Invite *username*; returns None when they already had access and only the permission changed."""
+        data = await self.request("PUT", f"/repos/{owner}/{repo}/collaborators/{_q(username)}",
+                                  json={"permission": permission})
+        return _invitation(data) if data else None
+
+    async def remove_collaborator(self, owner: str, repo: str, username: str) -> None:
+        await self.request("DELETE", f"/repos/{owner}/{repo}/collaborators/{_q(username)}")
+
+    async def list_invitations(self, owner: str, repo: str) -> List[Invitation]:
+        return [_invitation(i) for i in await self.paginate(f"/repos/{owner}/{repo}/invitations")]
+
+    async def cancel_invitation(self, owner: str, repo: str, invitation_id: int) -> None:
+        await self.request("DELETE", f"/repos/{owner}/{repo}/invitations/{invitation_id}")
 
     async def close(self):
         await self.client.aclose()

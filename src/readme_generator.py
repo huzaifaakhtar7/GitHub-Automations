@@ -303,6 +303,10 @@ class ReadmeGenerator:
                 await asyncio.sleep(PUT_RETRY_DELAY * attempt)
         raise AssertionError("unreachable")
 
+    async def add_file(self, owner: str, repo: str, path: str, content: str, message: str) -> None:
+        """Commit one more file to a just-created repo (retries while GitHub sets it up)."""
+        await self._put_file(owner, repo, path, content, message)
+
     async def write_new_repo_readme(self, owner: str, repo: str, description: Optional[str] = None,
                                     prompt: Optional[str] = None) -> Tuple[str, Optional[str]]:
         """Write README.md into a just-created, empty repo. Returns (path, note).

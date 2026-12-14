@@ -5,9 +5,54 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pydantic import ValidationError
 
-from src.commands import COMMANDS, Command, build_payload, execute, field_specs, format_validation_error, get_command, to_jsonable
+from src.commands import (
+    COMMANDS, GROUPS, Command, build_payload, commands_in, confirm_message, execute, field_specs,
+    format_validation_error, get_command, to_jsonable,
+)
 from src.mcp_server import MCPServer
 from src.github_auth import get_token, start_device_flow
+
+HELP_WORDS = ("help", "--help", "-h")
+
+
+def usage(command: Command) -> str:
+    """e.g. "delete_branch <owner> <repo> <name> [confirm=]"."""
+    specs = field_specs(command.input_model)
+    parts = [command.name] + [f"<{s.name}>" for s in specs if s.required]
+    optional = [f"{s.name}=" for s in specs if not s.required]
+    if optional:
+        parts.append("[" + " ".join(optional) + "]")
+    return " ".join(parts)
+
+
+def print_help(name: Optional[str] = None) -> None:
+    """``python main.py help`` lists every command; ``help <command>`` explains its arguments."""
+    if name:
+        command = get_command(name)
+        if command is None:
+            print(f"❓ Unknown command: {name}")
+            return
+        print(f"python main.py {usage(command)}\n\n{command.description}")
+        if command.destructive:
+            print("Destructive: asks you to type YES unless you pass confirm=true.")
+        for spec in field_specs(command.input_model):
+            if spec.kind == "list":
+                hint = "comma-separated list"
+            elif spec.choices:
+                hint = "/".join(spec.choices)
+            else:
+                hint = {"bool": "true/false", "int": "number"}.get(spec.kind, "text")
+            status = "required" if spec.required else ("optional" if spec.default in (None, "", []) else f"default {spec.default}")
+            print(f"  {spec.name:<22} {hint}, {status}. {spec.help}")
+        return
+    print("Usage: python main.py <command> <required arguments> [key=value ...]")
+    print("       python main.py help <command>   (details for one command)")
+    print("       python main.py                  (no arguments: start the GUI)")
+    for group in GROUPS:
+        print(f"\n{group}")
+        for command in commands_in(group):
+            flag = "  [destructive]" if command.destructive else ""
+            print(f"  {usage(command)}{flag}\n      {command.description}")
 
 def parse_kwargs(tokens: List[str]) -> Dict[str, Any]:
     """Collect key=value tokens; the input models convert "true"/"30" to the right type."""
@@ -35,6 +80,8 @@ def _prompt_interactively() -> Optional[Tuple[Command, Dict[str, Any]]]:
     for spec in field_specs(command.input_model):
         if spec.kind == "bool":
             hint = f"true/false, default {str(spec.default).lower()}"
+        elif spec.kind == "list":
+            hint = "comma-separated" + ("" if spec.required else ", optional")
         elif spec.choices:
             hint = "/".join(spec.choices) + (", optional" if spec.nullable else f", default {spec.default}")
         else:
@@ -54,10 +101,17 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
         if picked is None:
             return
         command, data = picked
+    elif argv[0] in HELP_WORDS:
+        print_help(argv[1] if len(argv) > 1 else None)
+        return
     else:
         command = get_command(argv[0])
         if command is None:
-            print(f"❓ Unknown command: {argv[0]}. Available: {', '.join(c.name for c in COMMANDS)}")
+            print(f"❓ Unknown command: {argv[0]}. Run 'python main.py help' to see all commands.")
+            return
+        # Only the flags here – "help" could be a real branch or file name
+        if any(a in ("--help", "-h") for a in argv[1:]):
+            print_help(command.name)
             return
         # Positional tokens (no '=') fill the required fields in order, e.g. "get_repo owner repo"
         positional = [a for a in argv[1:] if "=" not in a]
@@ -74,7 +128,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
         print(f"❌ Invalid arguments: {format_validation_error(exc)}")
         return
     if command.destructive and not getattr(payload, "confirm", False):
-        ans = input(f"⚠️  {command.name} cannot be undone. Type YES to confirm: ")
+        ans = input(f"⚠️  {confirm_message(command, payload)}. Type YES to confirm: ")
         if ans.strip().upper() != "YES":
             print("🚫 Cancelled.")
             return
