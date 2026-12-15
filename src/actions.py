@@ -19,6 +19,8 @@ LOG_TAIL_LINES = 80
 MAX_STEP_LOG_CHARS = 8_000
 MAX_LOG_ZIP_BYTES = 50 * 1024 * 1024
 TIMESTAMP = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z ")
+# Terminal colour codes in Actions logs, e.g. "\x1b[36;1m"
+ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 SECRET_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 EXPLAIN_SYSTEM = (
@@ -115,15 +117,20 @@ def _norm(name: str) -> str:
     return re.sub(r"[^a-z0-9]", "", name.lower())
 
 
+def _clean_lines(text: str) -> List[str]:
+    """Log lines without the byte-order mark, timestamps and colour codes."""
+    return [TIMESTAMP.sub("", ANSI.sub("", line)) for line in text.lstrip("\ufeff").splitlines()]
+
+
 def _tail(text: str, lines: int = LOG_TAIL_LINES) -> str:
-    cleaned = [TIMESTAMP.sub("", line) for line in text.splitlines()]
+    cleaned = _clean_lines(text)
     tail = "\n".join(cleaned[-lines:])
     return tail[-MAX_STEP_LOG_CHARS:]
 
 
 def _error_tail(text: str, lines: int = LOG_TAIL_LINES) -> str:
     """The lines up to the last ##[error] (or the end), so the tail shows what failed."""
-    cleaned = [TIMESTAMP.sub("", line) for line in text.splitlines()]
+    cleaned = _clean_lines(text)
     errors = [i for i, line in enumerate(cleaned) if "##[error]" in line]
     end = errors[-1] + 1 if errors else len(cleaned)
     return "\n".join(cleaned[max(0, end - lines):end])[-MAX_STEP_LOG_CHARS:]

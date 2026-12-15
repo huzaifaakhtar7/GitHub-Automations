@@ -48,3 +48,12 @@ async def test_agent_reports_llm_errors_instead_of_crashing(github):
     finally:
         await agent.mcp.close()
     assert said == ["❌ Could not plan the request: Error code: 413 - Request too large"]
+
+
+def test_log_tails_drop_bom_and_colour_codes():
+    """Real Actions logs start with a byte-order mark and contain ANSI colour codes; both stayed in the
+    tail shown to the user and sent to the LLM (and the BOM kept the first timestamp)."""
+    from src.actions import _tail
+
+    log = "\ufeff2026-12-15T11:26:49.4874991Z ##[group]Run ruff check .\n\x1b[36;1mruff check .\x1b[0m\nFound 1 error."
+    assert _tail(log).splitlines() == ["##[group]Run ruff check .", "ruff check .", "Found 1 error."]
