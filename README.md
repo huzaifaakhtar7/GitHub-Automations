@@ -18,6 +18,12 @@ A Python tool for managing your GitHub repositories, from a desktop GUI, the com
 - **GitHub Actions:** list workflows and runs, show jobs and steps, trigger, re-run, cancel, read the failing
   step's log, and **AI failure explanations**. Add ready-made workflows (Python CI, Node CI, lint, Pages,
   release-on-tag) and manage Actions secrets (encrypted locally with the repository's public key).
+- **Bulk operations** on many repositories at once (chosen by name, all your repos, or filters for name pattern,
+  topic, visibility and language): settings, labels, files (LICENSE, .gitignore, CODE_OF_CONDUCT, workflows),
+  READMEs, branch protection and archiving. Each one shows a dry-run preview first, asks before applying, keeps
+  going after errors and reports per repository. Plus a **repository report** (CSV and Markdown).
+- **Housekeeping jobs:** delete merged branches, label and close stale issues, and a weekly Markdown summary.
+  A **scheduler** runs any command daily, weekly or every N hours.
 - **A real README for every new repo:** `create_repo` adds a README by default: a template with the description and clone steps, or an AI-written one when you give a README prompt. (See [README behaviour](#readme-behaviour).)
 - **README generator for existing repos:**
   - **Template mode:** with no prompt, it writes a root README (description, code folders, clone steps) and a simple README for each folder that contains code.
@@ -123,6 +129,8 @@ python main.py
    | **Pull Requests** | `list_prs`, `get_pr`, `create_pr`, `update_pr`, `close_pr`, `reopen_pr`, `merge_pr`, `request_reviewers`, `list_reviews`, `create_review`, `comment_pr`, `draft_pr_description`, `review_pr` |
    | **Releases** | `list_tags`, `create_tag`, `delete_tag`, `list_releases`, `get_latest_release`, `create_release`, `update_release`, `delete_release`, `upload_release_asset`, `draft_changelog`, `suggest_next_version` |
    | **Actions** | `list_workflows`, `list_workflow_runs`, `get_run`, `trigger_workflow`, `rerun_run`, `rerun_failed_jobs`, `cancel_run`, `get_run_logs`, `explain_failure`, `add_workflow`, `list_repo_secrets`, `set_repo_secret`, `delete_repo_secret` |
+   | **Bulk** | `bulk_update_settings`, `bulk_apply_labels`, `bulk_add_file`, `bulk_generate_readmes`, `bulk_protect_branch`, `bulk_archive`, `repo_report` |
+   | **Jobs** | `cleanup_merged_branches`, `close_stale_issues`, `weekly_summary`, `schedule_job`, `list_jobs`, `remove_job`, `run_job_now`, `run_due_jobs`, `install_windows_task` |
    | **README** | `generate_readmes` |
 
 3. Fill in the form and click **Run**. Each form is built from the command's input model: text fields, checkboxes, number boxes, dropdowns (permission, visibility, and the `.gitignore` / license lists loaded from GitHub), a text editor for `write_file` content, and a **Browse…** button for `upload_file`. Lists such as topics or status checks are comma-separated.
@@ -270,6 +278,65 @@ python main.py list_repo_secrets <owner> <repo>              # names only
 `explain_failure` sends those lines to the AI and returns the likely cause and a fix. The workflow templates
 live in `src/templates/workflows/`. Secret values are encrypted on your computer with the repository's public
 key and are never printed or logged.
+
+#### Bulk operations
+
+Choose the repositories with `repos=a,b,owner/c`, `all_repos=true` (every repository you own, without archived
+repositories and forks unless you add `include_archived=true` / `include_forks=true`), or filters such as
+`match_name="api-*"`, `match_topic=backend`, `match_visibility=private` and `match_language=Python`.
+
+```bash
+python main.py bulk_apply_labels all_repos=true
+python main.py bulk_update_settings match_name="api-*" description="API service" has_wiki=false topics=api,python
+python main.py bulk_add_file all_repos=true file=license license_template=mit
+python main.py bulk_add_file match_language=Python file=workflow workflow_template=python-ci
+python main.py bulk_add_file repos=a,b file=custom path=SECURITY.md content="Report issues to ..."
+python main.py bulk_generate_readmes match_topic=demo
+python main.py bulk_protect_branch all_repos=true require_pr_reviews=1
+python main.py bulk_archive match_name="old-*"
+python main.py bulk_apply_labels all_repos=true dry_run=true       # preview only, never asks
+python main.py repo_report                                          # also writes reports/repo-report-<date>.csv/.md
+```
+
+Every bulk command first runs as a **dry run** and prints what would change in each repository. Then it asks
+`Type YES to apply`, and applies only to the repositories the preview listed. It keeps going when one
+repository fails and reports `changed`, `unchanged`, `skipped` or `error` per repository. In scripts and
+scheduled jobs, pass `dry_run=false confirm=true` to apply without the prompt. In the GUI, untick **Dry run** to
+get the "Apply?" dialog after the preview. **Cancel** stops between repositories.
+
+#### Housekeeping and scheduled jobs
+
+```bash
+python main.py cleanup_merged_branches all_repos=true    # never the default, a protected, or a still-open branch
+python main.py close_stale_issues repos=my-app days=60 grace_days=7
+python main.py weekly_summary                            # reports/weekly-summary-<date>.md
+python main.py schedule_job weekly-report weekly_summary "weekly mon 09:00"
+python main.py schedule_job tidy cleanup_merged_branches "daily 03:00" args='{"all_repos": true, "dry_run": false, "confirm": true}'
+python main.py list_jobs
+python main.py run_job_now weekly-report
+python main.py remove_job tidy
+python main.py scheduler                                  # runs every job that is due
+```
+
+`cleanup_merged_branches` deletes only branches whose pull request was merged. It skips a branch that got new
+commits after the merge, has another open pull request, is protected, or is the default branch.
+`close_stale_issues` labels issues with no activity for `days` (and comments). Labelled issues that are still
+quiet after `grace_days` are closed. Pull requests are never touched.
+
+Schedules are `daily HH:MM`, `weekly mon HH:MM` or `every N hours`, in local time. Jobs are stored in `jobs.json`
+(gitignored). A scheduled bulk or housekeeping job only previews unless its arguments contain
+`"dry_run": false, "confirm": true`. A destructive command needs `"confirm": true` in its arguments to be
+scheduled at all.
+
+**Running the scheduler every hour**
+
+- Windows: `python main.py install_windows_task` creates the Task Scheduler entry `GitHubAutomationScheduler`,
+  which runs `python main.py scheduler` hourly. Remove it with `python main.py install_windows_task remove=true`.
+- Linux/macOS: the same command prints a cron line instead. Add it with `crontab -e`:
+  `0 * * * * cd /path/to/GitHub-Automations && python main.py scheduler >> logs/scheduler.log 2>&1`
+
+The scheduler never starts the browser login. If you are logged out, the job fails with a message in
+`logs/scheduler.log`.
 
 ### 3. Command line (flags)
 

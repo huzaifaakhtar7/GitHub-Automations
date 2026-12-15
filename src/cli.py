@@ -1,17 +1,12 @@
 import argparse
 import asyncio
-import json
 import sys
 from typing import List, Optional
 
 from pydantic import ValidationError
 
-from src.commands import (
-    COMMANDS, build_payload, confirm_message, execute, field_specs, format_validation_error, get_command, to_jsonable,
-)
-from src.github_auth import get_token, start_device_flow
-from src.mcp_server import MCPServer
-from src.run import offer_follow_up
+from src.commands import COMMANDS, build_payload, confirm_message, field_specs, format_validation_error, get_command
+from src.run import run_and_print, server_for
 
 
 def _flag(name: str) -> str:
@@ -53,7 +48,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
     except ValidationError as exc:
         print(f"❌ Invalid arguments: {format_validation_error(exc)}")
         return
-    if command.destructive and not getattr(payload, "confirm", False):
+    if command.destructive and not command.preview and not getattr(payload, "confirm", False):
         answer = input(f"⚠️  {confirm_message(command, payload)}. Type 'YES' to proceed: ")
         if answer.strip().upper() != "YES":
             print("🚫 Cancelled.")
@@ -61,18 +56,9 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
         payload.confirm = True
 
     # Ensure we have a token – trigger device flow if missing.
-    if command.local:
-        mcp = MCPServer.offline()
-    else:
-        token = get_token()
-        if not token:
-            print("🔐  No GitHub token found – starting OAuth device flow…")
-            token = start_device_flow()
-        mcp = MCPServer(token=token)
+    mcp = server_for(command)
     try:
-        result = await execute(mcp, command, payload)
-        print(json.dumps(to_jsonable(result), indent=2))
-        await offer_follow_up(mcp, command, result)
+        await run_and_print(mcp, command, payload, dry_run_given=bool(data.get("dry_run")))
     finally:
         await mcp.close()
 

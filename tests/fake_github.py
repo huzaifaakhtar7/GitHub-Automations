@@ -62,6 +62,12 @@ class FakeRepo:
         self.logs: Dict[int, Dict[str, str]] = {}  # run id -> {zip member: text}
         self.dispatches: List[Dict[str, Any]] = []
         self.secrets: Dict[str, Dict[str, Any]] = {}
+        self.language: Optional[str] = None
+        self.fork = False
+        self.stars = 0
+        self.forks_count = 0
+        self.pushed_at = "2024-03-01T00:00:00Z"
+        self.features = {"has_issues": True, "has_wiki": True, "has_projects": True}
 
     @property
     def files(self) -> Dict[str, Content]:
@@ -79,9 +85,14 @@ class FakeRepo:
 
     def info(self) -> Dict[str, Any]:
         return {
-            "name": self.name, "owner": {"login": OWNER}, "description": self.description,
-            "private": self.private, "default_branch": self.default_branch, "archived": self.archived,
-            "html_url": f"https://github.com/{OWNER}/{self.name}",
+            "name": self.name, "owner": {"login": OWNER}, "full_name": f"{OWNER}/{self.name}",
+            "description": self.description, "private": self.private, "default_branch": self.default_branch,
+            "archived": self.archived, "html_url": f"https://github.com/{OWNER}/{self.name}",
+            "topics": list(self.topics), "language": self.language, "fork": self.fork,
+            "stargazers_count": self.stars, "forks_count": self.forks_count, "pushed_at": self.pushed_at,
+            # Like GitHub, open_issues_count includes open pull requests
+            "open_issues_count": sum(1 for i in self.issues.values() if i["state"] == "open"),
+            "size": sum(len(_bytes(c)) for c in self.files.values()), **self.features,
         }
 
     def branch_info(self, name: str) -> Dict[str, Any]:
@@ -243,6 +254,11 @@ class FakeGitHub:
 
         if method == "GET" and path == "/user":
             return {"login": OWNER}
+        if method == "GET" and path == "/user/repos":
+            return [r.info() for r in sorted(self.repos.values(), key=lambda r: r.name)]
+        if method == "GET" and path == "/codes_of_conduct/contributor_covenant":
+            return {"key": "contributor_covenant", "name": "Contributor Covenant",
+                    "body": "# Code of Conduct\n\nReport problems to [INSERT CONTACT METHOD].\n"}
         if method == "GET" and segs[0] == "gitignore":
             if len(segs) == 2:
                 return sorted(GITIGNORE_TEMPLATES)
@@ -277,6 +293,8 @@ class FakeGitHub:
                         raise GitHubAPIError(422, "Branch not found")
                     repo.default_branch = body["default_branch"]
                 repo.description = body.get("description", repo.description)
+                for feature in repo.features:
+                    repo.features[feature] = body.get(feature, repo.features[feature])
                 repo.private = body.get("private", repo.private)
                 repo.archived = body.get("archived", repo.archived)
                 return repo.info()
@@ -548,6 +566,10 @@ class FakeGitHub:
                 if "assignees" in body:
                     issue["assignees"] = [{"login": a} for a in body["assignees"]]
                 return issue
+        if tail[1] == "labels" and method == "POST":
+            names = {l["name"].lower() for l in issue["labels"]}
+            issue["labels"] += [self._label(repo, n) for n in body["labels"] if n.lower() not in names]
+            return issue["labels"]
         if tail[1] == "comments":
             comments = repo.comments.setdefault(number, [])
             if method == "GET":

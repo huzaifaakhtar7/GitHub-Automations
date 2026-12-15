@@ -83,6 +83,8 @@ class GitHubAutomationApp(tk.Tk):
         log.addHandler(self._log_handler)
         # Dropdown values loaded from GitHub (e.g. .gitignore templates), by command name
         self._choices_cache = {}
+        # Called with the result of the running job (bulk: ask before applying the preview)
+        self._after_job = None
 
         self._build_ui()
         self.after(100, self._process_events)
@@ -211,8 +213,12 @@ class GitHubAutomationApp(tk.Tk):
                 if event[1] == "logout":
                     self._logout()
                 self._show_result(event[1], event[2])
+                then, self._after_job = self._after_job, None
+                if then is not None:
+                    then(event[2])
             elif kind == "job_error":
                 self.run_btn.state(["!disabled"])
+                self._after_job = None
                 self._show_output(f"❌ {event[1]}")
                 messagebox.showerror("Error", event[1])
             elif kind == "log":
@@ -371,6 +377,25 @@ class GitHubAutomationApp(tk.Tk):
         else:
             self._show_output(text)
         self._offer_follow_up(name, result)
+
+    def _start_preview(self, command, payload):
+        """Bulk commands always run as a dry run first; with 'Dry run' unticked, ask before applying."""
+        apply_after = not payload.dry_run
+
+        def ask_to_apply(preview):
+            changes = [r.repo for r in preview.results if r.status == "would change"]
+            if not apply_after or not changes:
+                return
+            listed = "\n".join(changes[:25]) + (f"\n… and {len(changes) - 25} more" if len(changes) > 25 else "")
+            if messagebox.askyesno("Apply changes?", f"{confirm_message(command, payload)}?\n\n{len(changes)} "
+                                   f"repositories:\n{listed}", icon="warning"):
+                self._start_job(command, payload.model_copy(update={
+                    "dry_run": False, "confirm": True, "repos": changes, "all_repos": False}))
+            else:
+                log.info("Cancelled after preview: %s", command.name)
+
+        self._after_job = ask_to_apply
+        self._start_job(command, payload.model_copy(update={"dry_run": True, "confirm": False}))
 
     def _offer_follow_up(self, name: str, result):
         """After an AI draft (issue, PR description, review) ask before creating anything from it."""
@@ -544,6 +569,9 @@ class GitHubAutomationApp(tk.Tk):
             # Template mode is all about folder READMEs; in AI mode it's opt-in.
             payload.folder_readmes = True
         if _ai_prompt(payload) and not self._ensure_groq_key():
+            return
+        if command.preview:
+            self._start_preview(command, payload)
             return
         if command.destructive:
             if not getattr(payload, "confirm", True):

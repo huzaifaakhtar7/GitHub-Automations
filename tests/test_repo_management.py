@@ -71,6 +71,9 @@ DESTRUCTIVE_ARGS = {
     "delete_tag": {"tag": "v1"},
     "delete_release": {"tag": "v1"},
     "delete_repo_secret": {"name": "TOKEN"},
+    # Bulk commands preview by default; applying (dry_run=false) needs confirm
+    "bulk_archive": {"repos": "app", "dry_run": False},
+    "cleanup_merged_branches": {"repos": "app", "dry_run": False},
 }
 
 
@@ -85,8 +88,11 @@ async def test_destructive_commands_refuse_without_confirm(github, mcp, name):
     repo.protection["main"] = {}
     repo.collaborators["bob"] = "push"
     github.calls.clear()
+    args = dict(DESTRUCTIVE_ARGS[name])
+    if "owner" in get_command(name).input_model.model_fields:
+        args.update(owner="me", repo="app")
     with pytest.raises(ValueError, match="confirm"):
-        await call(mcp, name, owner="me", repo="app", **DESTRUCTIVE_ARGS[name])
+        await call(mcp, name, **args)
     assert github.writes() == []  # nothing was changed on GitHub
 
 

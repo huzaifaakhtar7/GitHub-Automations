@@ -26,9 +26,11 @@ from src.common import (  # noqa: F401 – re-exported for older imports
 )
 from src.account import AccountMixin
 from src.actions import ActionsMixin
+from src.bulk import BulkMixin
 from src.issues import IssuesMixin
 from src.pulls import PullsMixin
 from src.releases import ReleasesMixin
+from src.scheduler import SchedulerMixin
 from src.readme_generator import GenerateReadmeInput, GenerateReadmeOutput, ReadmeGenerator
 
 # Local files bigger than this are not uploaded through the Contents API; use git instead.
@@ -234,7 +236,7 @@ def fill_license(body: str, owner: str) -> str:
 # MCP Server – a thin async wrapper around GitHubClient. Each feature
 # area (issues, pull requests, ...) lives in its own module as a mixin.
 # ------------------------------------------------------------
-class MCPServer(AccountMixin, IssuesMixin, PullsMixin, ReleasesMixin, ActionsMixin):
+class MCPServer(AccountMixin, IssuesMixin, PullsMixin, ReleasesMixin, ActionsMixin, BulkMixin, SchedulerMixin):
     def __init__(self, token: Optional[str] = None):
         # Token from the argument, the GITHUB_TOKEN env variable, or .env
         self.token = token or get_token()

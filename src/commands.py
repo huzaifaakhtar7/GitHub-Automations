@@ -73,7 +73,20 @@ from src.actions import (
     SetSecretInput,
     TriggerWorkflowInput,
 )
+from src.bulk import (
+    BulkArchiveInput,
+    BulkFileInput,
+    BulkLabelsInput,
+    BulkProtectInput,
+    BulkReadmeInput,
+    BulkSettingsInput,
+    CleanupBranchesInput,
+    RepoReportInput,
+    StaleIssuesInput,
+    WeeklySummaryInput,
+)
 from src.readme_generator import GenerateReadmeInput
+from src.scheduler import InstallTaskInput, JobNameInput, ScheduleJobInput
 from src.releases import (
     ChangelogInput,
     CreateReleaseInput,
@@ -87,7 +100,8 @@ from src.releases import (
 )
 
 # GUI tabs / help sections, in display order
-GROUPS = ("Repos", "README", "Branches", "Files", "Collaborators", "Issues", "Pull Requests", "Releases", "Actions")
+GROUPS = ("Repos", "README", "Branches", "Files", "Collaborators", "Issues", "Pull Requests", "Releases", "Actions",
+          "Bulk", "Jobs")
 
 
 @dataclass(frozen=True)
@@ -110,12 +124,17 @@ class Command:
     follow_up: Optional[str] = None
     # Runs without a GitHub login (e.g. logout)
     local: bool = False
+    # Bulk/housekeeping: runs as a dry run first, shows the per-repo preview, then asks before applying
+    preview: bool = False
 
 
 # Destructive commands accept "yes"/"-y" as well as "confirm"
 _YES = {"y": "confirm", "yes": "confirm"}
 _BRANCH = {"b": "branch"}
 _NUM = {"n": "number", "issue": "number", "pr": "number"}
+# Repository selection shared by the bulk commands
+_SEL = {"all": "all_repos", "name": "match_name", "topic": "match_topic", "language": "match_language",
+        "only": "match_visibility", "dry": "dry_run", **_YES}
 
 COMMANDS: List[Command] = [
     # Repos ---------------------------------------------------------------
@@ -338,6 +357,56 @@ COMMANDS: List[Command] = [
             "Create or update an Actions secret (encrypted with the repository's public key)", group="Actions"),
     Command("delete_repo_secret", DeleteSecretInput, "delete_repo_secret", "Delete an Actions secret", group="Actions",
             destructive=True, aliases=_YES, confirm="Delete the secret '{name}' of {owner}/{repo}"),
+    # Bulk ------------------------------------------------------------------
+    Command("bulk_update_settings", BulkSettingsInput, "bulk_update_settings",
+            "Change description, topics, visibility or features (issues, wiki, projects) on many repositories",
+            group="Bulk", preview=True, aliases=_SEL, confirm="Apply these settings to the repositories above"),
+    Command("bulk_apply_labels", BulkLabelsInput, "bulk_apply_labels", "Apply a label preset to many repositories",
+            group="Bulk", preview=True, aliases=_SEL, confirm="Apply the '{preset}' labels to the repositories above"),
+    Command("bulk_add_file", BulkFileInput, "bulk_add_file",
+            "Add a LICENSE, .gitignore, CODE_OF_CONDUCT, workflow or custom file to many repositories "
+            "(skipped where it exists unless overwrite)",
+            group="Bulk", preview=True, aliases={**_SEL, "license": "license_template", "gitignore": "gitignore_template",
+                                                "workflow": "workflow_template"},
+            confirm="Add {file} to the repositories above"),
+    Command("bulk_generate_readmes", BulkReadmeInput, "bulk_generate_readmes",
+            "Write README files for many repositories (templates, or AI with a prompt)",
+            group="Bulk", preview=True, aliases={**_SEL, "prompt": "user_prompt", "overwrite": "overwrite_existing"},
+            confirm="Write README files in the repositories above"),
+    Command("bulk_protect_branch", BulkProtectInput, "bulk_protect_branch",
+            "Protect the default (or a named) branch in many repositories", group="Bulk", preview=True,
+            aliases={**_SEL, "reviews": "require_pr_reviews", "checks": "require_status_checks"},
+            confirm="Protect branches in the repositories above"),
+    Command("bulk_archive", BulkArchiveInput, "bulk_archive", "Archive many repositories (they become read-only)",
+            group="Bulk", preview=True, destructive=True, aliases=_SEL,
+            confirm="Archive the repositories above (they become read-only)"),
+    Command("repo_report", RepoReportInput, "repo_report",
+            "Table of your repositories: stars, forks, open issues/PRs, last push, README/LICENSE/CI, protection; "
+            "saved as CSV and Markdown in reports/",
+            group="Bulk", aliases={k: v for k, v in _SEL.items() if k not in ("dry", "y", "yes")}),
+    # Jobs ------------------------------------------------------------------
+    Command("cleanup_merged_branches", CleanupBranchesInput, "cleanup_merged_branches",
+            "Delete branches whose pull requests were merged (never the default, protected or still-open branches)",
+            group="Jobs", preview=True, destructive=True, aliases=_SEL,
+            confirm="Delete the merged branches listed above"),
+    Command("close_stale_issues", StaleIssuesInput, "close_stale_issues",
+            "Label inactive issues as stale with a comment; close them after a grace period",
+            group="Jobs", preview=True, aliases=_SEL, confirm="Label/close the stale issues listed above"),
+    Command("weekly_summary", WeeklySummaryInput, "weekly_summary",
+            "Per repository: new issues, merged PRs, releases and failed runs; saved as Markdown in reports/",
+            group="Jobs", aliases={k: v for k, v in _SEL.items() if k not in ("dry", "y", "yes")}),
+    Command("schedule_job", ScheduleJobInput, "schedule_job",
+            "Save a command to run on a schedule (daily HH:MM, weekly mon HH:MM, every N hours)",
+            group="Jobs", local=True, aliases={"every": "schedule", "at": "schedule"}),
+    Command("list_jobs", NoInput, "list_jobs", "List scheduled jobs and whether they are due", group="Jobs", local=True),
+    Command("remove_job", JobNameInput, "remove_job", "Remove a scheduled job", group="Jobs", local=True),
+    Command("run_job_now", JobNameInput, "run_job_now", "Run a scheduled job immediately", group="Jobs", local=True),
+    Command("run_due_jobs", NoInput, "run_due_jobs",
+            "Run every job that is due (what `python main.py scheduler` does every hour)",
+            group="Jobs", local=True, names=("scheduler",)),
+    Command("install_windows_task", InstallTaskInput, "install_windows_task",
+            "Create an hourly Windows Task Scheduler entry for the scheduler (also prints the cron line for Linux/macOS)",
+            group="Jobs", local=True),
     # README ----------------------------------------------------------------
     Command(
         "generate_readmes", GenerateReadmeInput, "generate_and_push_readmes",

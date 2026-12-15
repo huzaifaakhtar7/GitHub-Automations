@@ -1,7 +1,7 @@
 """Issues, comments, labels and milestones – plus the AI issue drafter."""
 import asyncio
 import re
-from typing import Any, Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Tuple, Union
 
 from pydantic import BaseModel, Field, field_validator
 
@@ -344,23 +344,36 @@ class IssuesMixin(ServerBase):
         await self.client.request("DELETE", f"{self._repo_url(payload)}/labels/{qname(payload.name)}")
         return {"status": "deleted", "label": payload.name, "repo": f"{payload.owner}/{payload.repo}"}
 
-    async def apply_label_set(self, payload: ApplyLabelSetInput) -> LabelSetResult:
-        """Create or update the preset's labels; running it twice changes nothing."""
-        existing = {l.name.lower(): l for l in await self.list_labels(payload)}
-        result = LabelSetResult(preset=payload.preset)
-        for name, (color, description) in LABEL_PRESETS[payload.preset].items():
+    async def _label_plan(self, owner: str, repo: str, preset: str) -> Tuple[List[LabelInput], List[UpdateLabelInput], List[str]]:
+        """(labels to create, labels to update, names already right) for a preset."""
+        existing = {l.name.lower(): l for l in await self.list_labels(RepoIdentifier(owner=owner, repo=repo))}
+        create, update, unchanged = [], [], []
+        for name, (color, description) in LABEL_PRESETS[preset].items():
             current = existing.get(name.lower())
             if current is None:
-                await self.create_label(LabelInput(owner=payload.owner, repo=payload.repo, name=name,
-                                                   color=color, description=description))
-                result.created.append(name)
+                create.append(LabelInput(owner=owner, repo=repo, name=name, color=color, description=description))
             elif current.color.lower() != color or (current.description or "") != description:
-                await self.update_label(UpdateLabelInput(owner=payload.owner, repo=payload.repo, name=current.name,
-                                                         color=color, description=description))
-                result.updated.append(name)
+                # Matched case-insensitively; the existing name is kept
+                update.append(UpdateLabelInput(owner=owner, repo=repo, name=current.name, color=color,
+                                               description=description))
             else:
-                result.unchanged.append(name)
-        return result
+                unchanged.append(name)
+        return create, update, unchanged
+
+    async def _apply_label_plan(self, owner: str, repo: str, create: List["LabelInput"],
+                                update: List["UpdateLabelInput"]) -> None:
+        for label in create:
+            await self.create_label(label)
+        for label in update:
+            await self.update_label(label)
+
+    async def apply_label_set(self, payload: ApplyLabelSetInput) -> LabelSetResult:
+        """Create or update the preset's labels; running it twice changes nothing."""
+        create, update, unchanged = await self._label_plan(payload.owner, payload.repo, payload.preset)
+        await self._apply_label_plan(payload.owner, payload.repo, create, update)
+        by_lower = {n.lower(): n for n in LABEL_PRESETS[payload.preset]}
+        return LabelSetResult(preset=payload.preset, created=[l.name for l in create],
+                              updated=[by_lower[l.name.lower()] for l in update], unchanged=unchanged)
 
     # Milestones -----------------------------------------------------------
     async def list_milestones(self, payload: ListMilestonesInput) -> List[MilestoneInfo]:

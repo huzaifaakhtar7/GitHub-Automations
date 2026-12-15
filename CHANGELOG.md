@@ -2,6 +2,25 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.5.0 – Bulk operations and scheduled jobs
+
+### Added
+- **Repository selection** shared by all bulk commands: an explicit list, all repositories you own, or filters
+  (name glob, topic, visibility, language). Archived repositories and forks are left out unless asked for.
+- **Bulk commands:** `bulk_update_settings`, `bulk_apply_labels`, `bulk_add_file` (LICENSE, .gitignore,
+  CODE_OF_CONDUCT, workflow template or a custom file; existing files are skipped unless `overwrite`),
+  `bulk_generate_readmes`, `bulk_protect_branch` and `bulk_archive` (destructive). They preview by default,
+  need `confirm` to apply, keep going after errors and report per repository.
+- `repo_report`: stars, forks, open issues/PRs, last push, README/LICENSE/CI, default branch protection, exported
+  to `reports/` as CSV and Markdown.
+- **Housekeeping:** `cleanup_merged_branches` (destructive), `close_stale_issues` (label, then close after a grace
+  period) and `weekly_summary` (Markdown in `reports/`).
+- **Scheduler:** `schedule_job`, `list_jobs`, `remove_job`, `run_job_now`, `run_due_jobs` (also
+  `python main.py scheduler`) and `install_windows_task` (hourly Task Scheduler entry plus a cron line).
+  Jobs are stored in `jobs.json`.
+- CLI and GUI preview flow: a dry run first, then a confirmation that lists the repositories, then the apply.
+- `jobs.json` and `reports/` are gitignored.
+
 ## 0.4.0 – Releases, tags and GitHub Actions
 
 ### Added
@@ -82,3 +101,19 @@ Choices made where the specification left room, so they can be revisited:
 - **get_run_logs** shows the last 80 lines (configurable, at most 8,000 characters) of each failing step. It falls
   back to the job's whole log cut at the last `##[error]` line, and refuses log archives over 50 MB.
 - **release-on-tag template** uses the preinstalled `gh` CLI instead of a third-party action.
+- **"All my repos"** means repositories you own (`affiliation=owner`), not ones where you are a collaborator or
+  organisation member. Name them in `repos=` to include those.
+- **Repository filters** are named `match_*` so they don't clash with settings such as `visibility` in
+  `bulk_update_settings`.
+- **Preview, then apply:** applying is limited to the repositories the preview marked `would change`, so the
+  confirmation always matches what was shown. A scheduled job applies only with `dry_run=false` and `confirm=true`.
+- **cleanup_merged_branches** deletes a branch only when its merged pull request's head commit is still the branch's
+  tip. A branch with commits after the merge is kept.
+- **close_stale_issues** uses the issue's last update time. Labelling and commenting count as activity, so the grace
+  period starts then. A labelled issue that gets new activity stays open until it is quiet again for the grace
+  period. The stale label is created if missing, and issues are closed as "not planned".
+- **weekly_summary** counts issues *created*, pull requests *merged*, releases *published* and runs that *failed*
+  in the window. Repositories without activity are listed together at the end.
+- **Scheduler timing:** schedules are in local time. A daily or weekly job created after today's slot first runs at
+  the next slot. An `every N hours` job runs on the first scheduler pass. A missed slot runs once at the next
+  pass (no catch-up storm). Scheduler commands, `logout` and the job commands themselves cannot be scheduled.

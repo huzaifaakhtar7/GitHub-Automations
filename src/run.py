@@ -116,6 +116,59 @@ async def offer_follow_up(mcp: MCPServer, command: Command, result: Any) -> None
     print(json.dumps(to_jsonable(follow_result), indent=2))
 
 
+def print_result(result: Any) -> None:
+    print(json.dumps(to_jsonable(result), indent=2, default=str))
+
+
+async def preview_then_apply(mcp: MCPServer, command: Command, payload: Any, only_preview: bool = False) -> None:
+    """Bulk commands: run as a dry run, show the per-repo preview, then apply after YES.
+
+    Applying is limited to the repositories the preview said would change.
+    """
+    preview = await execute(mcp, command, payload.model_copy(update={"dry_run": True, "confirm": False}))
+    print_result(preview)
+    changes = [r.repo for r in preview.results if r.status == "would change"]
+    if only_preview:
+        print("🔎 Dry run – nothing was changed.")
+        return
+    if not changes:
+        print("✅ Nothing to change.")
+        return
+    listed = ", ".join(changes[:20]) + (f" and {len(changes) - 20} more" if len(changes) > 20 else "")
+    answer = ask(f"\n⚠️  {confirm_message(command, payload)}: {len(changes)} repositories ({listed}).\n"
+                 "Type YES to apply: ")
+    if answer.strip().upper() != "YES":
+        print("🚫 Cancelled – nothing was changed.")
+        return
+    apply = payload.model_copy(update={"dry_run": False, "confirm": True, "repos": changes, "all_repos": False})
+    print_result(await execute(mcp, command, apply))
+
+
+async def run_and_print(mcp: MCPServer, command: Command, payload: Any, dry_run_given: bool = False) -> None:
+    """Run one command for a terminal user: preview/confirm bulk commands, offer AI follow-ups."""
+    if command.preview and not (payload.confirm and not payload.dry_run):
+        await preview_then_apply(mcp, command, payload, only_preview=dry_run_given and payload.dry_run)
+        return
+    result = await execute(mcp, command, payload)
+    print_result(result)
+    await offer_follow_up(mcp, command, result)
+
+
+def server_for(command: Command) -> MCPServer:
+    """A server with the saved login; local commands (logout, jobs) get one without."""
+    if command.local:
+        return MCPServer.offline()
+    token = get_token()
+    if not token:
+        print("🔐  No token – starting OAuth device flow …")
+        token = start_device_flow()
+    return MCPServer(token=token)
+
+
+def _truthy(value: Any) -> bool:
+    return str(value).strip().lower() in ("true", "1", "yes", "y", "on")
+
+
 async def main_async(argv: Optional[List[str]] = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
     # ---------------------------------------------------------------------
@@ -152,26 +205,17 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
     except ValidationError as exc:
         print(f"❌ Invalid arguments: {format_validation_error(exc)}")
         return
-    if command.destructive and not getattr(payload, "confirm", False):
+    # Bulk commands confirm after their preview instead
+    if command.destructive and not command.preview and not getattr(payload, "confirm", False):
         ans = input(f"⚠️  {confirm_message(command, payload)}. Type YES to confirm: ")
         if ans.strip().upper() != "YES":
             print("🚫 Cancelled.")
             return
         payload.confirm = True
 
-    # Ensure we have a GitHub token
-    if command.local:
-        mcp = MCPServer.offline()
-    else:
-        token = get_token()
-        if not token:
-            print("🔐  No token – starting OAuth device flow …")
-            token = start_device_flow()
-        mcp = MCPServer(token=token)
+    mcp = server_for(command)
     try:
-        result = await execute(mcp, command, payload)
-        print(json.dumps(to_jsonable(result), indent=2))
-        await offer_follow_up(mcp, command, result)
+        await run_and_print(mcp, command, payload, dry_run_given=_truthy(data.get("dry_run", "")))
     finally:
         await mcp.close()
 
