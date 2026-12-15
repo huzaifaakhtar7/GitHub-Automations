@@ -7,7 +7,7 @@ name = "github-automation-engine"
 version = "0.6.0"
 description = "Automate GitHub from a desktop GUI, the command line or plain-English commands"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 authors = [{name = "huzaifaakhtar7"}]
 license = {text = "MIT"}
 classifiers = [

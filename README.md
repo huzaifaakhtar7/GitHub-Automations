@@ -48,7 +48,7 @@ Also included:
 
 ## Install
 
-Requirements: Python 3.9 or newer (Tkinter is included in the Windows and macOS installers), a GitHub account,
+Requirements: Python 3.10 or newer (Tkinter is included in the Windows and macOS installers), a GitHub account,
 and optionally a free [Groq API key](https://console.groq.com/keys) for the AI features.
 
 ```bash
@@ -363,7 +363,7 @@ python -m pytest
 
 The suite uses an in-memory fake GitHub (`tests/fake_github.py`) and stubbed LLM calls. It never touches the
 network, your `.env`, or your real jobs, reports or logs. The GUI tests are skipped where no display is available.
-GitHub Actions runs the suite on Python 3.9 and 3.12 for every push and pull request. Before relying on it with
+GitHub Actions runs the suite on Python 3.10 and 3.12 for every push and pull request. Before relying on it with
 real repositories, work through the [TESTING.md](TESTING.md) checklist with a throwaway repository.
 
 ## License

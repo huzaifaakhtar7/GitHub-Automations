@@ -21,7 +21,7 @@ python -m pytest
 
 The tests use the in-memory fake GitHub in `tests/fake_github.py` and stub every LLM call. They never touch the
 network, `.env`, or your local jobs, reports and logs. New GitHub endpoints need a matching handler in the fake.
-CI runs the suite on Python 3.9 and 3.12, so avoid syntax newer than 3.9.
+CI runs the suite on Python 3.10 and 3.12, so avoid syntax newer than 3.10.
 
 ## Adding a command
 
