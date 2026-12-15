@@ -2,6 +2,35 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.6.0 – Multi-step agent, GUI, logging and docs
+
+### Added
+- **Multi-step agent** (`src/agent.py`): one request becomes an ordered plan, and later steps use earlier results
+  through `{{stepN.field}}` references. The plan is reviewed (approve / edit / cancel), text is previewed before it is
+  written, and destructive steps need `YES` (bulk steps preview first). Steps run in order, are verified by reading
+  GitHub again, and temporary errors are retried up to 3 times. The run stops at the first failed step with a report
+  of what was and was not done.
+- The agent asks a follow-up question when a required argument is missing. The owner defaults to the logged-in user.
+  Secret values are asked locally, never sent to the LLM. Session memory covers the last repository, issue, PR and
+  branch, plus a short history.
+- `python -m src.entry` with no arguments starts an interactive agent session.
+- **GUI:** a tab for every group plus the **Assistant** tab (chat, plan with Approve / Edit / Cancel, live progress
+  per step). A status bar shows user, scopes, Groq model and API calls left. Owner fields default to the logged-in
+  user and repo fields are dropdowns of your repositories with a refresh button. Results are tables (double-click
+  opens GitHub) or text with clickable links. The Settings dialog covers Groq key and model, default visibility,
+  theme and logout. Light/dark theme, a Cancel button for bulk jobs, and a Dry run checkbox.
+- **Action log:** every write is appended to `logs/actions.jsonl` (time, command, target, result). Secret values are
+  never written, and long text only as its length. `list_actions` shows it.
+- **Dry run:** `--dry-run` for `python main.py` and `python -m src.cli`, and a GUI checkbox. Writes describe what
+  they would do (files say whether they would be created or updated), and bulk commands run their per-repository
+  preview.
+- Docs: rewritten README, `CONTRIBUTING.md`, `LICENSE` (MIT), `TESTING.md` (manual checklist against real GitHub).
+- CI: `.github/workflows/tests.yml` runs pytest on Python 3.9 and 3.12 for pushes and pull requests.
+
+### Changed
+- The agent's single-call JSON format (`{"tool": ..., "args": ...}`) is still accepted as a one-step plan.
+- A destructive step's exact target (for example *Delete branch 'old' of me/app*) is shown in the plan itself.
+
 ## 0.5.0 – Bulk operations and scheduled jobs
 
 ### Added
@@ -117,3 +146,25 @@ Choices made where the specification left room, so they can be revisited:
 - **Scheduler timing:** schedules are in local time. A daily or weekly job created after today's slot first runs at
   the next slot. An `every N hours` job runs on the first scheduler pass. A missed slot runs once at the next
   pass (no catch-up storm). Scheduler commands, `logout` and the job commands themselves cannot be scheduled.
+- **Agent references** use `{{stepN.path}}` (N counts from 1, dotted path into the step's JSON result). A whole-value
+  reference keeps its type (numbers stay numbers). Unknown references fail the step before anything is sent.
+- **Agent previews (review 2)** show a field when it was produced by an earlier step, when it is file `content`, or
+  when it is multiline text of 200 characters or more. Text an AI writes inside one command (for example the README
+  from `create_repo`'s `readme_prompt`) cannot be previewed before that command runs. Use `draft_*` steps when
+  you want to read generated text first.
+- **Agent retries** cover 5xx, 429, network errors and timeouts (3 attempts, growing delay). A failed
+  verification read counts as a failed step.
+- **Agent verification** reads back new repositories, branches, files, workflows, issues, pull requests and
+  releases, and checks that deleted branches are gone. Other commands are trusted on their response.
+- **Assistant in the GUI** runs on its own long-lived event loop thread, so its session memory and HTTP client
+  survive between requests. Logging out resets it.
+- **GUI forms for bulk commands** hide `dry_run` and `confirm`: the Dry run checkbox and the "Apply?" dialog after the
+  preview take their place. The Dry run checkbox is disabled for read-only commands.
+- **What counts as a write** (logged, and described in a dry run): every command except `list_*`, `get_*`, `read_*`,
+  `draft_*`, `suggest_*`, `explain_*`, `auth_status`, `review_pr`, `repo_report`, `weekly_summary` and the job
+  runners. The commands a job runs are logged individually. Bulk previews are not logged because they change
+  nothing.
+- **Settings** are stored in `.env` next to the keys (`GROQ_MODEL`, `DEFAULT_VISIBILITY`, `GUI_THEME`). The model list
+  offers the default and the current model, and any other Groq model name can be typed.
+- **GUI tests** share one window per test module, because creating many Tk roots in one process fails at random on
+  Windows ("Can't find a usable init.tcl"). They skip themselves where there is no display (CI).

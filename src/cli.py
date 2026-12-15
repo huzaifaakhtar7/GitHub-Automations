@@ -22,6 +22,9 @@ def build_parser() -> argparse.ArgumentParser:
     subparsers = parser.add_subparsers(dest="command", required=True)
     for command in COMMANDS:
         sub = subparsers.add_parser(command.name, aliases=list(command.names), help=command.description)
+        if "dry_run" not in command.input_model.model_fields:
+            sub.add_argument("--dry-run", dest="global_dry_run", action="store_true",
+                             help="Show what would change without changing anything")
         for spec in field_specs(command.input_model):
             if spec.required:
                 sub.add_argument(spec.name, help=spec.help)
@@ -48,7 +51,8 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
     except ValidationError as exc:
         print(f"❌ Invalid arguments: {format_validation_error(exc)}")
         return
-    if command.destructive and not command.preview and not getattr(payload, "confirm", False):
+    dry_run = bool(getattr(args, "global_dry_run", False))
+    if command.destructive and not command.preview and not dry_run and not getattr(payload, "confirm", False):
         answer = input(f"⚠️  {confirm_message(command, payload)}. Type 'YES' to proceed: ")
         if answer.strip().upper() != "YES":
             print("🚫 Cancelled.")
@@ -58,7 +62,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
     # Ensure we have a token – trigger device flow if missing.
     mcp = server_for(command)
     try:
-        await run_and_print(mcp, command, payload, dry_run_given=bool(data.get("dry_run")))
+        await run_and_print(mcp, command, payload, dry_run_given=bool(data.get("dry_run")), dry_run=dry_run)
     finally:
         await mcp.close()
 

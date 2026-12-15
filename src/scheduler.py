@@ -25,7 +25,8 @@ SCHEDULER_LOG = PROJECT_ROOT / "logs" / "scheduler.log"
 TASK_NAME = "GitHubAutomationScheduler"
 WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 # Scheduler commands themselves cannot be scheduled
-UNSCHEDULABLE = {"schedule_job", "list_jobs", "remove_job", "run_job_now", "run_due_jobs", "install_windows_task", "logout"}
+UNSCHEDULABLE = {"schedule_job", "list_jobs", "remove_job", "run_job_now", "run_due_jobs", "install_windows_task", "logout",
+                 "list_actions"}
 
 log = logging.getLogger("github_automation.scheduler")
 
@@ -189,6 +190,10 @@ class JobNameInput(BaseModel):
     name: str = Field(title="Job name", description="Name from list_jobs")
 
 
+class ListActionsInput(BaseModel):
+    limit: int = Field(50, ge=1, le=1000, title="Limit", description="How many recent actions to show")
+
+
 class InstallTaskInput(BaseModel):
     remove: bool = Field(False, title="Remove", description="Delete the Windows task instead of creating it")
 
@@ -250,6 +255,12 @@ class SchedulerMixin(ServerBase):
         if not due:
             return {"status": "nothing due", "checked_at": now.isoformat()}
         return {"status": "ran", "checked_at": now.isoformat(), "results": await run_jobs(due, now)}
+
+    async def list_actions(self, payload: ListActionsInput) -> List[Dict[str, Any]]:
+        """The most recent entries of logs/actions.jsonl, newest first."""
+        from src import action_log
+
+        return list(reversed(action_log.read_entries(payload.limit)))
 
     async def install_windows_task(self, payload: InstallTaskInput) -> Dict[str, Any]:
         """Create (or remove) an hourly Windows Task Scheduler entry for `python main.py scheduler`."""

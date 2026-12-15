@@ -47,9 +47,10 @@ def print_help(name: Optional[str] = None) -> None:
             status = "required" if spec.required else ("optional" if spec.default in (None, "", []) else f"default {spec.default}")
             print(f"  {spec.name:<22} {hint}, {status}. {spec.help}")
         return
-    print("Usage: python main.py <command> <required arguments> [key=value ...]")
+    print("Usage: python main.py <command> <required arguments> [key=value ...] [--dry-run]")
     print("       python main.py help <command>   (details for one command)")
     print("       python main.py                  (no arguments: start the GUI)")
+    print("       --dry-run shows what a write command would do without changing anything")
     for group in GROUPS:
         print(f"\n{group}")
         for command in commands_in(group):
@@ -144,10 +145,19 @@ async def preview_then_apply(mcp: MCPServer, command: Command, payload: Any, onl
     print_result(await execute(mcp, command, apply))
 
 
-async def run_and_print(mcp: MCPServer, command: Command, payload: Any, dry_run_given: bool = False) -> None:
-    """Run one command for a terminal user: preview/confirm bulk commands, offer AI follow-ups."""
-    if command.preview and not (payload.confirm and not payload.dry_run):
-        await preview_then_apply(mcp, command, payload, only_preview=dry_run_given and payload.dry_run)
+async def run_and_print(mcp: MCPServer, command: Command, payload: Any, dry_run_given: bool = False,
+                        dry_run: bool = False) -> None:
+    """Run one command for a terminal user: preview/confirm bulk commands, offer AI follow-ups.
+
+    *dry_run* (the --dry-run flag) shows what a write would do and changes nothing.
+    """
+    if command.preview and (dry_run or not (payload.confirm and not payload.dry_run)):
+        await preview_then_apply(mcp, command, payload, only_preview=dry_run or (dry_run_given and payload.dry_run))
+        return
+    if dry_run:
+        print_result(await execute(mcp, command, payload, dry_run=True))
+        if command.writes:
+            print("🔎 Dry run – nothing was changed.")
         return
     result = await execute(mcp, command, payload)
     print_result(result)
@@ -171,6 +181,9 @@ def _truthy(value: Any) -> bool:
 
 async def main_async(argv: Optional[List[str]] = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
+    # --dry-run anywhere: show what a write command would do, change nothing
+    dry_run = "--dry-run" in argv
+    argv = [a for a in argv if a != "--dry-run"]
     # ---------------------------------------------------------------------
     # Interactive mode when no command‑line arguments are supplied.
     # ---------------------------------------------------------------------
@@ -205,8 +218,8 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
     except ValidationError as exc:
         print(f"❌ Invalid arguments: {format_validation_error(exc)}")
         return
-    # Bulk commands confirm after their preview instead
-    if command.destructive and not command.preview and not getattr(payload, "confirm", False):
+    # Bulk commands confirm after their preview instead; a dry run changes nothing
+    if command.destructive and not command.preview and not dry_run and not getattr(payload, "confirm", False):
         ans = input(f"⚠️  {confirm_message(command, payload)}. Type YES to confirm: ")
         if ans.strip().upper() != "YES":
             print("🚫 Cancelled.")
@@ -215,7 +228,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
 
     mcp = server_for(command)
     try:
-        await run_and_print(mcp, command, payload, dry_run_given=_truthy(data.get("dry_run", "")))
+        await run_and_print(mcp, command, payload, dry_run_given=_truthy(data.get("dry_run", "")), dry_run=dry_run)
     finally:
         await mcp.close()
 

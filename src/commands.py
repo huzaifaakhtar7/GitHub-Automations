@@ -11,6 +11,8 @@ from typing import Any, Dict, List, Optional, Tuple, Type, Union
 
 from pydantic import BaseModel, ValidationError
 
+from src import action_log
+
 from src.mcp_server import (
     AddCollaboratorInput,
     ArchiveRepoInput,
@@ -86,7 +88,7 @@ from src.bulk import (
     WeeklySummaryInput,
 )
 from src.readme_generator import GenerateReadmeInput
-from src.scheduler import InstallTaskInput, JobNameInput, ScheduleJobInput
+from src.scheduler import InstallTaskInput, JobNameInput, ListActionsInput, ScheduleJobInput
 from src.releases import (
     ChangelogInput,
     CreateReleaseInput,
@@ -127,6 +129,15 @@ class Command:
     # Bulk/housekeeping: runs as a dry run first, shows the per-repo preview, then asks before applying
     preview: bool = False
 
+    @property
+    def writes(self) -> bool:
+        """Changes something (on GitHub or local settings): logged, and dry-run shows instead of doing."""
+        return not (self.name.startswith(READ_ONLY_PREFIXES) or self.name in READ_ONLY_COMMANDS)
+
+
+# Commands that only read (or write local reports): never logged, safe in a dry run
+READ_ONLY_PREFIXES = ("list_", "get_", "read_", "draft_", "suggest_", "explain_")
+READ_ONLY_COMMANDS = {"auth_status", "review_pr", "repo_report", "weekly_summary", "run_due_jobs", "run_job_now"}
 
 # Destructive commands accept "yes"/"-y" as well as "confirm"
 _YES = {"y": "confirm", "yes": "confirm"}
@@ -404,6 +415,9 @@ COMMANDS: List[Command] = [
     Command("run_due_jobs", NoInput, "run_due_jobs",
             "Run every job that is due (what `python main.py scheduler` does every hour)",
             group="Jobs", local=True, names=("scheduler",)),
+    Command("list_actions", ListActionsInput, "list_actions",
+            "Show the action log: every change made through this tool (logs/actions.jsonl)",
+            group="Jobs", local=True, aliases={"l": "limit"}),
     Command("install_windows_task", InstallTaskInput, "install_windows_task",
             "Create an hourly Windows Task Scheduler entry for the scheduler (also prints the cron line for Linux/macOS)",
             group="Jobs", local=True),
@@ -524,8 +538,48 @@ def format_validation_error(exc: ValidationError) -> str:
     return "; ".join(f"{'.'.join(str(p) for p in e['loc']) or 'input'}: {e['msg']}" for e in exc.errors())
 
 
-async def execute(server: Any, command: Command, payload: BaseModel) -> Any:
-    return await getattr(server, command.method)(payload)
+async def execute(server: Any, command: Command, payload: BaseModel, dry_run: bool = False) -> Any:
+    """Run a command. Writes are appended to logs/actions.jsonl; with *dry_run* they only say what would happen."""
+    if dry_run:
+        return await dry_run_preview(server, command, payload)
+    method = getattr(server, command.method)
+    # A bulk command in preview mode changes nothing, so it is not logged
+    logged = command.writes and not getattr(payload, "dry_run", False)
+    try:
+        result = await method(payload)
+    except Exception as exc:
+        if logged:
+            action_log.record(command.name, payload, error=exc)
+        raise
+    if logged:
+        action_log.record(command.name, payload, result=result)
+    return result
+
+
+async def dry_run_preview(server: Any, command: Command, payload: BaseModel) -> Any:
+    """What a command would do, without doing it.
+
+    Read-only commands simply run; bulk commands run their own per-repo preview; other
+    writes describe the action (and, for files, whether they would be created or updated).
+    """
+    if not command.writes:
+        return await execute(server, command, payload)
+    if command.preview:
+        return await execute(server, command, payload.model_copy(update={"dry_run": True, "confirm": False}))
+    preview: Dict[str, Any] = {
+        "dry_run": True,
+        "command": command.name,
+        "would": confirm_message(command, payload) if command.confirm else command.description,
+        "target": action_log.describe_target(payload),
+        "args": action_log._short_args(payload),
+    }
+    path = getattr(payload, "path", None) or getattr(payload, "repo_path", None)
+    if command.name in ("write_file", "upload_file") and path and server is not None and server.client is not None:
+        exists = await server.client.file_sha(payload.owner, payload.repo, path, getattr(payload, "branch", None))
+        preview["would"] = f"{'Update' if exists else 'Create'} {path} in {payload.owner}/{payload.repo}"
+    if command.destructive:
+        preview["note"] = "Destructive: a real run asks you to confirm first."
+    return preview
 
 
 def safe_dump(payload: BaseModel) -> Dict[str, Any]:

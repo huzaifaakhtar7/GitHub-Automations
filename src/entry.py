@@ -1,39 +1,43 @@
 import asyncio
 import sys
+
 from src.agent import GroqAgent
 
-def print_help():
-    help_text = """
-Simple GitHub Automation Entry Point
+HELP = """
+Plain-English GitHub automation
 
 Usage:
-  python -m src.entry "<plain English command>"
+  python -m src.entry "<request>"     run one request
+  python -m src.entry                 interactive session (remembers earlier requests)
 
 Examples:
   python -m src.entry "Create a private repo called pulse-api"
-  python -m src.entry "Delete repo user/old-test"
-  python -m src.entry "Generate README files for user/project"
+  python -m src.entry "create repo todo-app with Python gitignore, MIT license, AI README, python CI, and open an issue for the login page"
+  python -m src.entry "Delete the branch old-ui of me/project"
 
-The script will:
-  1. Ensure a GitHub token is available (runs OAuth device flow if missing).
-  2. Send the command to the Groq LLM which returns a JSON plan.
-  3. Perform a safety check for destructive actions.
-  4. Execute the appropriate MCPServer method.
-  5. Print a concise JSON summary of the result.
+How it works:
+  1. The request becomes an ordered plan of commands (the tool list comes from the command registry).
+  2. You approve, edit or cancel the plan.
+  3. Text the plan will write is shown first; destructive steps ask you to type YES.
+  4. Steps run in order (later steps can use earlier results), each is checked on GitHub,
+     temporary errors are retried, and the run stops at the first failed step with a report.
 """
-    print(help_text)
+
 
 async def main_async():
-    if len(sys.argv) < 2:
-        print_help()
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
+        print(HELP)
         return
-    # Join all arguments to allow spaces without quotes
-    user_prompt = " ".join(sys.argv[1:])
     agent = GroqAgent()
+    if len(sys.argv) < 2:
+        await agent.run_interactive()  # closes the agent itself
+        return
     try:
-        await agent.handle(user_prompt)
+        # Join all arguments to allow spaces without quotes
+        await agent.handle(" ".join(sys.argv[1:]))
     finally:
         await agent.mcp.close()
+
 
 def main():
     try:
@@ -43,6 +47,7 @@ def main():
     except Exception as exc:
         print(f"❌ Error: {exc}")
         sys.exit(1)
+
 
 if __name__ == "__main__":
     main()
