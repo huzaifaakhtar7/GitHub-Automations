@@ -2,6 +2,22 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased – real-GitHub testing
+
+### Fixed (found by testing against real GitHub, see docs/TEST_REPORT.md)
+- Redirected output (pipes, log files, the scheduled task) no longer crashes on Windows with `UnicodeEncodeError`.
+- `python-ci` / `node-ci` templates no longer fail before running tests in repositories without lock files;
+  `python-ci` tests Python 3.10–3.13 and treats "no tests collected" as success.
+- The agent's prompt fits Groq's free tier (it was ~11,000 tokens, so every request failed with HTTP 413);
+  LLM errors are reported instead of crashing.
+- GUI: dry runs of `create_repo` / `generate_readmes` no longer fail silently; sharp on scaled displays;
+  table columns fit their values.
+- Actions log tails no longer contain the byte-order mark and terminal colour codes.
+
+### Added
+- `python-ci`, `node-ci` and `lint` templates can be started with `trigger_workflow` (`workflow_dispatch`).
+- docs/TEST_REPORT.md and GUI screenshots in docs/screenshots/.
+
 ## 0.6.0 – Multi-step agent, GUI, logging and docs
 
 ### Added
@@ -166,5 +182,12 @@ Choices made where the specification left room, so they can be revisited:
   nothing.
 - **Settings** are stored in `.env` next to the keys (`GROQ_MODEL`, `DEFAULT_VISIBILITY`, `GUI_THEME`). The model list
   offers the default and the current model, and any other Groq model name can be typed.
+- **Real-GitHub testing** used throwaway `gae-test-*` repositories only. A harness typed `YES` only for those, and
+  refused any write request to another repository before it was sent. Commands that invite or notify people
+  (`add_collaborator`, `request_reviewers`, …), `transfer_repo`, `fork_repo` and the interactive logout/login were
+  not run on real GitHub (see docs/TEST_REPORT.md).
+- **Workflow templates** test Python 3.10–3.13: 3.9 is end-of-life and missing on `ubuntu-latest`.
+- **Agent tool list** is a compact one-line-per-command form for the LLM; the long form (`describe_commands`)
+  stays for documentation.
 - **GUI tests** share one window per test module, because creating many Tk roots in one process fails at random on
   Windows ("Can't find a usable init.tcl"). They skip themselves where there is no display (CI).
