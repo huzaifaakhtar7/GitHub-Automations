@@ -9,6 +9,7 @@ import json
 import logging
 import queue
 import re
+import sys
 import threading
 import tkinter as tk
 import webbrowser
@@ -988,7 +989,9 @@ class GitHubAutomationApp(tk.Tk):
             self._show_text(f"── {result.path} ({result.size:,} bytes, sha {result.sha[:7]}) ──\n\n{result.content}",
                             result.path)
         elif isinstance(data, dict) and data.get("dry_run") is True and "would" in data:
+            # A dry run is a description, not the command's result: no result dialogs or follow-ups
             self._show_text("🔎 Dry run – nothing was changed.\n\n" + text, f"{name} (dry run)")
+            return
         elif rows is not None:
             title = f"{name}: {len(rows)} row(s)"
             if isinstance(data, dict) and isinstance(data.get("summary"), dict):
@@ -1245,9 +1248,22 @@ class GitHubAutomationApp(tk.Tk):
 # ---------------------------------------------------------------------------
 # Entry point
 # ---------------------------------------------------------------------------
+def enable_dpi_awareness() -> None:
+    """Render sharply on scaled Windows displays (125 %, 150 %) instead of as a blurry bitmap."""
+    if sys.platform != "win32":
+        return
+    try:
+        import ctypes
+
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)  # system DPI aware
+    except (AttributeError, OSError):
+        pass
+
+
 def main():
     _setup_logging()
     log.info("GUI started")
+    enable_dpi_awareness()
     app = GitHubAutomationApp()
     app.mainloop()
 

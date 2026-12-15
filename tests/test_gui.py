@@ -231,3 +231,16 @@ def test_table_rows_helper():
     assert gui.table_rows({"rows": [{"repo": "me/a"}]}) == [{"repo": "me/a"}]
     assert gui.table_rows({"name": "x"}) is None
     assert gui.first_url({"repo": "me/a"}) == "https://github.com/me/a"
+
+
+@pytest.mark.parametrize("name", ["create_repo", "generate_readmes"])
+def test_dry_run_result_has_no_result_dialog(app, dialogs, name):
+    """Bug 4 (real testing): a GUI dry run of create_repo / generate_readmes raised AttributeError in the
+    result dialog (it expected the real result object); the error was swallowed by the event loop."""
+    shown, _ = dialogs
+    app._show_result(name, {"dry_run": True, "command": name, "would": "Create repository x", "target": "x", "args": {}})
+    assert "dry run" in app.result_title.get() and shown == []
+
+
+def test_dpi_awareness_is_safe_everywhere():
+    gui.enable_dpi_awareness()  # no-op off Windows, never raises
