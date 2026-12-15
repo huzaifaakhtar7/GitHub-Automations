@@ -207,7 +207,7 @@ class TriggerWorkflowInput(RepoIdentifier):
 class AddWorkflowInput(RepoIdentifier):
     template: Literal["python-ci", "node-ci", "lint", "pages", "release-on-tag"] = Field(
         title="Template",
-        description="python-ci (pytest on 3.9-3.12), node-ci, lint (ruff/flake8), pages (static site), release-on-tag",
+        description="python-ci (pytest on 3.10-3.13), node-ci, lint (ruff/flake8), pages (static site), release-on-tag",
     )
     branch: Optional[str] = _branch_field("Branch to commit to")
     overwrite: bool = Field(False, title="Overwrite", description="Replace the workflow file if it exists")

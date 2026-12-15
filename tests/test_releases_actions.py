@@ -346,7 +346,20 @@ def test_workflow_templates_exist(template):
 
 
 def test_python_ci_template_matrix():
-    assert '["3.9", "3.10", "3.11", "3.12"]' in workflow_template("python-ci")
+    assert '["3.10", "3.11", "3.12", "3.13"]' in workflow_template("python-ci")
+
+
+@pytest.mark.parametrize("template", WORKFLOW_TEMPLATES)
+def test_templates_work_in_repos_without_lock_files(template):
+    """Real-GitHub bug: setup-python/setup-node caching fails the job when the repository has no
+    requirements.txt / pyproject.toml / package-lock.json, before any test runs."""
+    text = workflow_template(template)
+    assert "cache: pip" not in text and "cache: npm" not in text
+    assert '"3.9"' not in text  # no longer available on ubuntu-latest
+
+
+def test_python_ci_treats_no_tests_as_success():
+    assert "python -m pytest -q || [ $? -eq 5 ]" in workflow_template("python-ci")
 
 
 async def test_add_workflow(github, mcp, app):

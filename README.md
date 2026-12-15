@@ -219,7 +219,7 @@ python main.py set_repo_secret <owner> <repo> PYPI_TOKEN value=...
 python main.py list_repo_secrets <owner> <repo>           # names only
 ```
 
-The workflow templates are in `src/templates/workflows/`: `python-ci` (pytest on Python 3.9–3.12),
+The workflow templates are in `src/templates/workflows/`: `python-ci` (pytest on Python 3.10–3.13),
 `node-ci`, `lint` (ruff and flake8), `pages` (static site) and `release-on-tag`. Secret values are encrypted on
 your computer with the repository's public key (PyNaCl) and are never printed or logged.
 
