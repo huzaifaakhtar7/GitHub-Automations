@@ -9,7 +9,6 @@ import datetime
 import json
 import logging
 import re
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -268,7 +267,8 @@ class SchedulerMixin(ServerBase):
         if sys.platform != "win32":
             result["status"] = "not Windows – add the cron line with `crontab -e` instead"
             return result
-        schtasks = shutil.which("schtasks") or "schtasks"
+        # schtasks.exe is on PATH on every Windows install; no lookup needed (and none that breaks off Windows)
+        schtasks = "schtasks"
         if payload.remove:
             args = [schtasks, "/Delete", "/TN", TASK_NAME, "/F"]
         else:
