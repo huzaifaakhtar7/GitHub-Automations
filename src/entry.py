@@ -2,6 +2,7 @@ import asyncio
 import sys
 
 from src.agent import GroqAgent
+from src.console import utf8_output
 
 HELP = """
 Plain-English GitHub automation
@@ -40,6 +41,7 @@ async def main_async():
 
 
 def main():
+    utf8_output()
     try:
         asyncio.run(main_async())
     except KeyboardInterrupt:

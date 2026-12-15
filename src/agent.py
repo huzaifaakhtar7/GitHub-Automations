@@ -542,4 +542,7 @@ def _short(result: Any) -> str:
 
 if __name__ == "__main__":
     # Entry point for `python -m src.agent` or `python src/agent.py`
+    from src.console import utf8_output
+
+    utf8_output()
     asyncio.run(GroqAgent().run_interactive())

@@ -9,6 +9,7 @@ from src.commands import (
     COMMANDS, GROUPS, Command, build_payload, commands_in, confirm_message, execute, field_specs,
     follow_up_for, format_validation_error, get_command, to_jsonable,
 )
+from src.console import utf8_output
 from src.mcp_server import MCPServer
 from src.github_auth import get_token, start_device_flow
 
@@ -233,6 +234,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
         await mcp.close()
 
 def main() -> None:
+    utf8_output()
     try:
         asyncio.run(main_async())
     except KeyboardInterrupt:

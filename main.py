@@ -1,5 +1,6 @@
 import sys
 import asyncio
+from src.console import utf8_output
 from src.run import main_async
 
 def main() -> None:
@@ -9,6 +10,7 @@ def main() -> None:
     - If no arguments are given, launch the full‑screen Tkinter GUI defined in
       `src.gui`.
     """
+    utf8_output()
     if len(sys.argv) > 1:
         # CLI mode – keep existing behaviour
         try:

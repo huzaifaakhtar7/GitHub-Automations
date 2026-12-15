@@ -6,6 +6,7 @@ from typing import List, Optional
 from pydantic import ValidationError
 
 from src.commands import COMMANDS, build_payload, confirm_message, field_specs, format_validation_error, get_command
+from src.console import utf8_output
 from src.run import run_and_print, server_for
 
 
@@ -67,6 +68,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
         await mcp.close()
 
 def main() -> None:
+    utf8_output()
     try:
         asyncio.run(main_async())
     except KeyboardInterrupt:
