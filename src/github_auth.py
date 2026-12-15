@@ -1,6 +1,5 @@
 import os
 import time
-import json
 import shutil
 import webbrowser
 from pathlib import Path
@@ -12,6 +11,10 @@ from typing import Optional
 # ----------------------------------------------------------------------
 # The Client ID of your GitHub OAuth App (Device Flow enabled) is read from
 # GITHUB_CLIENT_ID in .env – see README.md for how to create the app.
+
+# repo: repositories, issues, PRs, releases, secrets; delete_repo: delete_repo;
+# workflow: writing files under .github/workflows
+OAUTH_SCOPES = "repo delete_repo workflow"
 
 # .env file path (project root)
 ENV_PATH = Path(__file__).parents[1] / ".env"
@@ -140,7 +143,7 @@ def request_device_code() -> dict:
     """
     device_resp = httpx.post(
         "https://github.com/login/device/code",
-        data={"client_id": get_client_id(), "scope": "repo delete_repo"},
+        data={"client_id": get_client_id(), "scope": OAUTH_SCOPES},
         headers={"Accept": "application/json"},
         timeout=10.0,
     )
@@ -193,7 +196,7 @@ def start_device_flow() -> str:
     """Run the GitHub OAuth device‑flow in the terminal, store the token, and return it.
 
     The user is asked to open a browser, enter a user‑code, and grant the
-    permissions requested (scopes "repo" and "delete_repo").  The function polls GitHub until the
+    permissions requested (scopes "repo", "delete_repo" and "workflow").  The function polls GitHub until the
     token is issued, then writes it to .env and returns the access token.
     """
     device_data = request_device_code()

@@ -2,9 +2,13 @@
 import base64
 import difflib
 import hashlib
+import io
 import itertools
+import zipfile
 from typing import Any, Dict, List, Optional, Union
 from urllib.parse import parse_qs, unquote, urlsplit
+
+from nacl.public import PrivateKey, SealedBox
 
 from src.github_client import GitHubAPIError
 
@@ -50,6 +54,14 @@ class FakeRepo:
         self.check_runs: Dict[str, List[Dict[str, Any]]] = {}  # head sha -> check runs
         self.commit_log: List[Dict[str, Any]] = []  # oldest first: {"sha", "commit": {"message"}}
         self.next_number = 1
+        self.tags: Dict[str, str] = {}  # tag -> sha
+        self.releases: Dict[int, Dict[str, Any]] = {}
+        self.workflows: Dict[int, Dict[str, Any]] = {}
+        self.runs: Dict[int, Dict[str, Any]] = {}
+        self.jobs: Dict[int, List[Dict[str, Any]]] = {}  # run id -> jobs
+        self.logs: Dict[int, Dict[str, str]] = {}  # run id -> {zip member: text}
+        self.dispatches: List[Dict[str, Any]] = []
+        self.secrets: Dict[str, Dict[str, Any]] = {}
 
     @property
     def files(self) -> Dict[str, Content]:
@@ -85,6 +97,11 @@ class FakeGitHub:
         self.trees: Dict[str, Dict[str, str]] = {}
         self.max_content = 1024 * 1024  # bigger files come back without content, like GitHub
         self._ids = itertools.count(1)
+        # What X-OAuth-Scopes reports for the token (None = header missing)
+        self.scopes: Optional[set] = {"repo", "delete_repo", "workflow"}
+        # Secrets are really encrypted; tests decrypt them with this key
+        self.secret_key = PrivateKey.generate()
+        self.uploads: List[tuple] = []  # (url, bytes, content type)
 
     # -- setup helpers ---------------------------------------------------
     def add_repo(self, name: str, files: Optional[Dict[str, Content]] = None, description: str = "") -> FakeRepo:
@@ -126,6 +143,72 @@ class FakeGitHub:
         repo.pulls[number] = pr
         repo.reviews[number] = []
         return pr
+
+    def add_release(self, repo: FakeRepo, tag: str, **fields: Any) -> Dict[str, Any]:
+        release_id = next(self._ids)
+        repo.tags.setdefault(tag, repo.commit_log[-1]["sha"] if repo.commit_log else repo.head_sha(repo.default_branch))
+        release = {
+            "id": release_id, "tag_name": tag, "name": tag, "body": "", "draft": False, "prerelease": False,
+            "html_url": f"https://github.com/{OWNER}/{repo.name}/releases/tag/{tag}",
+            "upload_url": f"https://uploads.github.com/repos/{OWNER}/{repo.name}/releases/{release_id}/assets{{?name,label}}",
+            "published_at": f"2024-02-{release_id:02d}T00:00:00Z", "assets": [],
+        }
+        release.update(fields)
+        repo.releases[release_id] = release
+        return release
+
+    def add_run(self, repo: FakeRepo, workflow: str = "ci.yml", conclusion: str = "success",
+                jobs: Optional[List[Dict[str, Any]]] = None, logs: Optional[Dict[str, str]] = None, **fields: Any) -> Dict[str, Any]:
+        """A finished workflow run; *jobs* are GitHub job dicts, *logs* the members of its log zip."""
+        wf = next((w for w in repo.workflows.values() if w["path"].endswith("/" + workflow)), None)
+        if wf is None:
+            wf_id = next(self._ids)
+            wf = {"id": wf_id, "name": workflow.rsplit(".", 1)[0].upper(), "path": f".github/workflows/{workflow}",
+                  "state": "active", "dispatch": True}
+            repo.workflows[wf_id] = wf
+        run_id = next(self._ids)
+        run = {"id": run_id, "name": wf["name"], "workflow_id": wf["id"], "head_branch": "main", "event": "push",
+               "status": "completed", "conclusion": conclusion, "run_attempt": 1,
+               "html_url": f"https://github.com/{OWNER}/{repo.name}/actions/runs/{run_id}",
+               "created_at": "2024-03-01T00:00:00Z"}
+        run.update(fields)
+        repo.runs[run_id] = run
+        repo.jobs[run_id] = jobs or []
+        repo.logs[run_id] = logs or {}
+        return run
+
+    async def download(self, url: str) -> bytes:
+        self.calls.append(("GET", url, None))
+        segs = urlsplit(url).path.strip("/").split("/")
+        repo = self.repos.get(segs[2]) if len(segs) > 2 else None
+        if repo is None or segs[3:5] != ["actions", "runs"] or segs[-1] != "logs":
+            raise GitHubAPIError(404, "Not Found")
+        run_id = int(segs[5])
+        if run_id not in repo.runs:
+            raise GitHubAPIError(404, "Not Found")
+        if repo.logs.get(run_id) is None:
+            raise GitHubAPIError(410, "Gone")
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as zf:
+            for name, text in repo.logs[run_id].items():
+                zf.writestr(name, text)
+        return buffer.getvalue()
+
+    async def upload(self, url: str, data: bytes, content_type: str) -> Dict[str, Any]:
+        self.calls.append(("POST", url, None))
+        self.uploads.append((url, data, content_type))
+        parts = urlsplit(url)
+        segs = parts.path.strip("/").split("/")
+        name = parse_qs(parts.query)["name"][0]
+        release = self.repos[segs[2]].releases[int(segs[4])]
+        asset = {"id": next(self._ids), "name": name, "size": len(data), "download_count": 0,
+                 "browser_download_url": f"https://github.com/{OWNER}/{segs[2]}/releases/download/{release['tag_name']}/{name}"}
+        release["assets"].append(asset)
+        return asset
+
+    def decrypt_secret(self, repo: FakeRepo, name: str) -> str:
+        sealed = base64.b64decode(repo.secrets[name]["encrypted_value"])
+        return SealedBox(self.secret_key).decrypt(sealed).decode("utf-8")
 
     def _label(self, repo: FakeRepo, name: str) -> Dict[str, Any]:
         # Like GitHub, an unknown label name used on an issue is created
@@ -260,6 +343,18 @@ class FakeGitHub:
             repo.files.update(self._pending)
             repo.commits += 1
             return {}
+        if rest[:2] == ["git", "refs"] and method == "POST" and body["ref"].startswith("refs/tags/"):
+            tag = body["ref"].removeprefix("refs/tags/")
+            if tag in repo.tags:
+                raise GitHubAPIError(422, "Reference already exists")
+            repo.tags[tag] = body["sha"]
+            return {"ref": body["ref"], "object": {"sha": body["sha"]}}
+        if rest[:3] == ["git", "refs", "tags"] and method == "DELETE":
+            tag = "/".join(rest[3:])
+            if tag not in repo.tags:
+                raise GitHubAPIError(422, "Reference does not exist")
+            del repo.tags[tag]
+            return {}
         if rest[:2] == ["git", "refs"] and method == "POST":
             name = body["ref"].removeprefix("refs/heads/")
             if name in repo.heads:
@@ -279,6 +374,14 @@ class FakeGitHub:
             return {}
         if rest[0] == "issues":
             return self._issues(repo, method, rest[1:], query, body)
+        if rest == ["tags"] and method == "GET":
+            return [{"name": t, "commit": {"sha": sha}} for t, sha in reversed(list(repo.tags.items()))]
+        if rest == ["commits"] and method == "GET":
+            return list(reversed(repo.commit_log))
+        if rest[0] == "releases":
+            return self._releases(repo, method, rest[1:], body)
+        if rest[0] == "actions":
+            return self._actions(repo, method, rest[1:], query, body)
         if rest[0] == "labels":
             return self._labels(repo, method, rest[1:], body)
         if rest[0] == "milestones":
@@ -287,6 +390,9 @@ class FakeGitHub:
             return self._pulls(repo, method, rest[1:], query, body)
         if rest[0] == "compare" and method == "GET":
             base, _, head = "/".join(rest[1:]).partition("...")
+            if base in repo.tags or head in repo.tags:
+                base_sha, head_sha = repo.tags.get(base, base), repo.tags.get(head, head)
+                return {"files": [], "commits": self._commits_between(repo, base_sha, head_sha)}
             return {"files": self._diff(repo.head(base), repo.head(head)), "commits": self._commits_between(repo, base, head)}
         if rest[0] == "commits" and len(rest) == 3 and method == "GET":
             if rest[2] == "check-runs":
@@ -599,3 +705,114 @@ class FakeGitHub:
         end = shas.index(head) + 1 if head in shas else len(shas)
         # Two branch names: every logged commit counts as being on the head branch
         return repo.commit_log[start:end]
+
+    # -- Releases --------------------------------------------------------
+    def _releases(self, repo: FakeRepo, method: str, tail: List[str], body: Any) -> Any:
+        if not tail:
+            if method == "GET":
+                return sorted(repo.releases.values(), key=lambda r: -r["id"])
+            if method == "POST":
+                if any(r["tag_name"] == body["tag_name"] for r in repo.releases.values()):
+                    raise GitHubAPIError(422, '{"errors":[{"code":"already_exists","field":"tag_name"}]}')
+                if body["tag_name"] not in repo.tags:
+                    target = body.get("target_commitish") or repo.default_branch
+                    repo.tags[body["tag_name"]] = repo.head_sha(target) if target in repo.heads else target
+                fields = {k: body[k] for k in ("name", "body", "draft", "prerelease") if k in body}
+                if body.get("generate_release_notes"):
+                    fields["body"] = (fields.get("body") or "") + "\n**Full Changelog**: generated"
+                return self.add_release(repo, body["tag_name"], **fields)
+        if tail == ["latest"] and method == "GET":
+            published = [r for r in repo.releases.values() if not r["draft"] and not r["prerelease"]]
+            if not published:
+                raise GitHubAPIError(404, "Not Found")
+            return max(published, key=lambda r: r["id"])
+        if tail[0] == "tags" and method == "GET":
+            tag = "/".join(tail[1:])
+            for release in repo.releases.values():
+                if release["tag_name"] == tag and not release["draft"]:
+                    return release
+            raise GitHubAPIError(404, "Not Found")
+        release = repo.releases.get(int(tail[0]))
+        if release is None:
+            raise GitHubAPIError(404, "Not Found")
+        if method == "PATCH":
+            release.update(body)
+            return release
+        if method == "DELETE":
+            del repo.releases[release["id"]]
+            return {}
+        raise GitHubAPIError(404, f"Not Found: {method} releases/{'/'.join(tail)}")
+
+    # -- Actions ---------------------------------------------------------
+    def _workflow(self, repo: FakeRepo, key: str) -> Dict[str, Any]:
+        for wf in repo.workflows.values():
+            if str(wf["id"]) == key or wf["path"].endswith("/" + key):
+                return wf
+        raise GitHubAPIError(404, "Not Found")
+
+    def _actions(self, repo: FakeRepo, method: str, tail: List[str], query: Dict[str, Any], body: Any) -> Any:
+        if tail == ["workflows"] and method == "GET":
+            workflows = [{k: v for k, v in w.items() if k != "dispatch"} for w in repo.workflows.values()]
+            return {"total_count": len(workflows), "workflows": workflows}
+        if tail[0] == "workflows" and len(tail) == 3:
+            wf = self._workflow(repo, tail[1])
+            if tail[2] == "runs" and method == "GET":
+                return self._filter_runs([r for r in repo.runs.values() if r["workflow_id"] == wf["id"]], query)
+            if tail[2] == "dispatches" and method == "POST":
+                if not wf.get("dispatch"):
+                    raise GitHubAPIError(422, "Workflow does not have 'workflow_dispatch' trigger")
+                repo.head(body["ref"])
+                repo.dispatches.append({"workflow": wf["path"], **body})
+                return {}
+        if tail == ["runs"] and method == "GET":
+            return self._filter_runs(list(repo.runs.values()), query)
+        if tail[0] == "runs" and len(tail) >= 2:
+            run = repo.runs.get(int(tail[1]))
+            if run is None:
+                raise GitHubAPIError(404, "Not Found")
+            action = tail[2] if len(tail) > 2 else None
+            if action is None and method == "GET":
+                return run
+            if action == "jobs" and method == "GET":
+                return {"total_count": len(repo.jobs[run["id"]]), "jobs": repo.jobs[run["id"]]}
+            if action in ("rerun", "rerun-failed-jobs") and method == "POST":
+                if run["status"] != "completed":
+                    raise GitHubAPIError(403, "This workflow is already running")
+                run.update(status="queued", conclusion=None, run_attempt=run["run_attempt"] + 1,
+                           rerun=action)
+                return {}
+            if action == "cancel" and method == "POST":
+                if run["status"] == "completed":
+                    raise GitHubAPIError(409, "Cannot cancel a workflow run that is completed.")
+                run.update(status="completed", conclusion="cancelled")
+                return {}
+        if tail[0] == "secrets":
+            if tail == ["secrets"] and method == "GET":
+                secrets = [{"name": n, "created_at": v["created_at"], "updated_at": v["updated_at"]}
+                           for n, v in sorted(repo.secrets.items())]
+                return {"total_count": len(secrets), "secrets": secrets}
+            if tail == ["secrets", "public-key"] and method == "GET":
+                return {"key_id": "key-1", "key": base64.b64encode(self.secret_key.public_key.encode()).decode()}
+            name = tail[1]
+            if method == "PUT":
+                if body.get("key_id") != "key-1":
+                    raise GitHubAPIError(422, "bad key id")
+                repo.secrets[name] = {"encrypted_value": body["encrypted_value"], "created_at": "2024-01-01T00:00:00Z",
+                                      "updated_at": "2024-01-02T00:00:00Z"}
+                return {}
+            if method == "DELETE":
+                if name not in repo.secrets:
+                    raise GitHubAPIError(404, "Not Found")
+                del repo.secrets[name]
+                return {}
+        raise GitHubAPIError(404, f"Not Found: {method} actions/{'/'.join(tail)}")
+
+    @staticmethod
+    def _filter_runs(runs: List[Dict[str, Any]], query: Dict[str, Any]) -> Dict[str, Any]:
+        runs = sorted(runs, key=lambda r: -r["id"])
+        if query.get("branch"):
+            runs = [r for r in runs if r["head_branch"] == query["branch"]]
+        status = query.get("status")
+        if status:
+            runs = [r for r in runs if status in (r["status"], r["conclusion"])]
+        return {"total_count": len(runs), "workflow_runs": runs}

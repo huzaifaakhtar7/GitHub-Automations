@@ -5,7 +5,7 @@ from urllib.parse import quote
 
 from pydantic import BaseModel, BeforeValidator, Field
 
-from src.github_client import GitHubClient
+from src.github_client import GitHubClient, MissingScopeError, missing_scopes
 
 
 def _split_list(value: Any) -> Any:
@@ -72,6 +72,12 @@ class ServerBase:
 
     async def _default_branch(self, owner: str, repo: str) -> str:
         return (await self.client.get_repo(owner, repo)).default_branch
+
+    async def _ensure_scopes(self, *needed: str) -> None:
+        """Fail early with a "log in again" message when the token lacks a scope."""
+        missing = missing_scopes(await self.client.get_scopes(), list(needed))
+        if missing:
+            raise MissingScopeError(missing)
 
     async def _login(self) -> str:
         """The logged-in user's login (cached for the server's lifetime)."""

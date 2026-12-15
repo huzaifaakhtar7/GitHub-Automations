@@ -21,8 +21,21 @@ def github(monkeypatch):
         items = [i for i in items if keep is None or keep(i)]
         return items if limit is None else items[:limit]
 
+    async def get_scopes(self):
+        self.scopes = None if fake.scopes is None else set(fake.scopes)
+        return self.scopes
+
+    async def download(self, url):
+        return await fake.download(url)
+
+    async def upload(self, url, data, content_type):
+        return await fake.upload(url, data, content_type)
+
     monkeypatch.setattr(GitHubClient, "request", request)
     monkeypatch.setattr(GitHubClient, "paginate", paginate)
+    monkeypatch.setattr(GitHubClient, "get_scopes", get_scopes)
+    monkeypatch.setattr(GitHubClient, "download", download)
+    monkeypatch.setattr(GitHubClient, "upload", upload)
     monkeypatch.setattr(readme_generator, "PUT_RETRY_DELAY", 0)
     return fake
 

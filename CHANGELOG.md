@@ -2,6 +2,28 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
+## 0.4.0 – Releases, tags and GitHub Actions
+
+### Added
+- **Tags:** `list_tags`, `create_tag` (lightweight), `delete_tag` (destructive).
+- **Releases:** `list_releases`, `get_latest_release`, `create_release` (draft, pre-release, GitHub-generated notes),
+  `update_release`, `delete_release` (destructive, optionally with its tag), `upload_release_asset`.
+- **AI:** `draft_changelog` groups merged PRs and commits since the last release into Breaking changes, Features,
+  Fixes, Docs and Other, writes release notes and offers `create_release`. `suggest_next_version` applies semver
+  to the change types.
+- **Actions:** `list_workflows`, `list_workflow_runs`, `get_run` (jobs and steps), `trigger_workflow`, `rerun_run`,
+  `rerun_failed_jobs`, `cancel_run`, `get_run_logs` (failing step's log tail from the log zip) and the AI
+  `explain_failure`.
+- `add_workflow` writes a ready-made workflow (`python-ci`, `node-ci`, `lint`, `pages`, `release-on-tag`) from
+  `src/templates/workflows/`.
+- **Secrets:** `list_repo_secrets` (names only), `set_repo_secret` (sealed-box encryption with PyNaCl),
+  `delete_repo_secret` (destructive). Secret values use `SecretStr`, are masked in the GUI and in logs, and are
+  never returned.
+- **Login:** the device flow asks for the `workflow` scope. A clear "log out and log in again" message appears
+  when the token lacks a scope, either checked up front (writing workflow files) or read from GitHub's
+  `X-Accepted-OAuth-Scopes` header. New `logout` and `auth_status` commands.
+- The client records the token's scopes and the remaining rate limit from every response.
+
 ## 0.3.0 – Issues and pull requests
 
 ### Added
@@ -46,3 +68,17 @@ Choices made where the specification left room, so they can be revisited:
 - **update_issue labels/assignees:** an empty value on the CLI (`labels=`) clears them. An empty GUI field keeps them.
 - **Milestone due dates** are entered as `YYYY-MM-DD` and sent as midnight UTC.
 - **GUI tab order** follows the specification: Repos, README, Branches, Files, Collaborators, then the new groups.
+- **logout / auth_status** belong to the Repos group: the specified tab list has no Account tab. The GUI also has
+  them as buttons. `logout` is a local command, so it works without a valid login.
+- **Scopes:** tokens that report no `X-OAuth-Scopes` (fine-grained tokens) are not blocked up front. GitHub
+  decides, and its error is shown.
+- **Release assets** are read into memory before upload, so they are limited to 500 MB (GitHub allows 2 GB).
+- **Release lookup by tag** also searches the release list, because GitHub's `/releases/tags/{tag}` skips drafts.
+- **Changelog range:** from the latest published release (or the newest semver tag when there is none) to the
+  default branch, up to GitHub's 250-commit compare limit. A merged PR replaces its merge commit, and commits
+  whose title equals a PR title are not listed twice. Merge commits are left out.
+- **Version suggestion:** before 1.0.0 a breaking change bumps the minor version (semver §4). A tag that is not
+  `vX.Y.Z` / `X.Y.Z` gets no suggestion. With no tag at all the suggestion is `v0.1.0`.
+- **get_run_logs** shows the last 80 lines (configurable, at most 8,000 characters) of each failing step. It falls
+  back to the job's whole log cut at the last `##[error]` line, and refuses log archives over 50 MB.
+- **release-on-tag template** uses the preinstalled `gh` CLI instead of a third-party action.

@@ -64,10 +64,30 @@ from src.pulls import (
     RequestReviewersInput,
     UpdatePRInput,
 )
+from src.actions import (
+    AddWorkflowInput,
+    DeleteSecretInput,
+    ListRunsInput,
+    RunIdInput,
+    RunLogsInput,
+    SetSecretInput,
+    TriggerWorkflowInput,
+)
 from src.readme_generator import GenerateReadmeInput
+from src.releases import (
+    ChangelogInput,
+    CreateReleaseInput,
+    CreateTagInput,
+    DeleteReleaseInput,
+    DeleteTagInput,
+    ListReleasesInput,
+    UpdateReleaseInput,
+    UploadAssetInput,
+    VersionInput,
+)
 
 # GUI tabs / help sections, in display order
-GROUPS = ("Repos", "README", "Branches", "Files", "Collaborators", "Issues", "Pull Requests")
+GROUPS = ("Repos", "README", "Branches", "Files", "Collaborators", "Issues", "Pull Requests", "Releases", "Actions")
 
 
 @dataclass(frozen=True)
@@ -88,6 +108,8 @@ class Command:
     # Command offered next with the result's follow_up_args(), e.g. draft_issue -> create_issue.
     # Front ends show the result and ask before running it.
     follow_up: Optional[str] = None
+    # Runs without a GitHub login (e.g. logout)
+    local: bool = False
 
 
 # Destructive commands accept "yes"/"-y" as well as "confirm"
@@ -129,6 +151,9 @@ COMMANDS: List[Command] = [
     ),
     Command("get_topics", RepoIdentifier, "get_topics", "Show a repository's topics"),
     Command("set_topics", SetTopicsInput, "set_topics", "Replace a repository's topics with the given list"),
+    Command("auth_status", NoInput, "auth_status", "Show the logged-in user, token scopes and remaining API rate limit",
+            names=("whoami",)),
+    Command("logout", NoInput, "logout", "Log out: remove the saved GitHub token from .env", local=True),
     Command("list_gitignore_templates", NoInput, "list_gitignore_templates", "List GitHub's .gitignore templates"),
     Command("list_licenses", NoInput, "list_licenses", "List the license templates GitHub offers"),
     # Branches ------------------------------------------------------------
@@ -257,6 +282,62 @@ COMMANDS: List[Command] = [
     Command("review_pr", NumberInput, "review_pr",
             "AI: review a pull request's diff and list findings (file, line, severity); you choose whether to post them",
             group="Pull Requests", aliases=_NUM, follow_up="create_review"),
+    # Releases and tags ---------------------------------------------------------
+    Command("list_tags", RepoIdentifier, "list_tags", "List a repository's tags", group="Releases"),
+    Command("create_tag", CreateTagInput, "create_tag", "Create a lightweight tag on a branch or commit",
+            group="Releases", aliases={"t": "tag", "at": "ref"}),
+    Command("delete_tag", DeleteTagInput, "delete_tag", "Delete a tag", group="Releases", destructive=True,
+            aliases={**_YES, "t": "tag"}, confirm="Delete the tag '{tag}' of {owner}/{repo}"),
+    Command("list_releases", ListReleasesInput, "list_releases", "List a repository's releases", group="Releases",
+            aliases={"l": "limit"}),
+    Command("get_latest_release", RepoIdentifier, "get_latest_release", "Show the latest published release",
+            group="Releases"),
+    Command("create_release", CreateReleaseInput, "create_release",
+            "Create a release (and its tag if it does not exist), optionally with GitHub-generated notes",
+            group="Releases", aliases={"t": "tag", "notes": "body", "generate": "generate_notes"}),
+    Command("update_release", UpdateReleaseInput, "update_release", "Change a release's title, notes or draft/pre-release state",
+            group="Releases", aliases={"t": "tag", "notes": "body"}),
+    Command("delete_release", DeleteReleaseInput, "delete_release", "Delete a release (optionally its tag too)",
+            group="Releases", destructive=True, aliases={**_YES, "t": "tag"},
+            confirm="Delete the release '{tag}' of {owner}/{repo}"),
+    Command("upload_release_asset", UploadAssetInput, "upload_release_asset", "Attach a file from this computer to a release",
+            group="Releases", aliases={"t": "tag", "file": "local_path"}),
+    Command("draft_changelog", ChangelogInput, "draft_changelog",
+            "AI: group the merged PRs and commits since the last release (Features, Fixes, Docs, Other), write "
+            "release notes and suggest the next version (nothing is published until you confirm)",
+            group="Releases", aliases={"from": "from_tag", "to": "to_ref", "ai": "use_ai"}, follow_up="create_release"),
+    Command("suggest_next_version", VersionInput, "suggest_next_version",
+            "Suggest the next semantic version from the latest tag and the kinds of change since it",
+            group="Releases", aliases={"from": "from_tag", "to": "to_ref"}),
+    # Actions -----------------------------------------------------------------
+    Command("list_workflows", RepoIdentifier, "list_workflows", "List a repository's GitHub Actions workflows",
+            group="Actions"),
+    Command("list_workflow_runs", ListRunsInput, "list_workflow_runs", "List workflow runs (filter by workflow, branch, status)",
+            group="Actions", aliases={"w": "workflow", "b": "branch", "l": "limit"}, names=("list_runs",)),
+    Command("get_run", RunIdInput, "get_run", "Show a workflow run with its jobs and steps", group="Actions",
+            aliases={"id": "run_id", "run": "run_id"}),
+    Command("trigger_workflow", TriggerWorkflowInput, "trigger_workflow", "Start a workflow that has a workflow_dispatch trigger",
+            group="Actions", aliases={"w": "workflow", "b": "ref", "branch": "ref"}),
+    Command("rerun_run", RunIdInput, "rerun_run", "Re-run a whole workflow run", group="Actions",
+            aliases={"id": "run_id", "run": "run_id"}),
+    Command("rerun_failed_jobs", RunIdInput, "rerun_failed_jobs", "Re-run only the failed jobs of a workflow run",
+            group="Actions", aliases={"id": "run_id", "run": "run_id"}),
+    Command("cancel_run", RunIdInput, "cancel_run", "Cancel a queued or running workflow run", group="Actions",
+            aliases={"id": "run_id", "run": "run_id"}),
+    Command("get_run_logs", RunLogsInput, "get_run_logs", "Download a run's logs and show the end of each failing step's log",
+            group="Actions", aliases={"id": "run_id", "run": "run_id"}),
+    Command("explain_failure", RunIdInput, "explain_failure",
+            "AI: read a failed run's logs and explain the likely cause and a fix", group="Actions",
+            aliases={"id": "run_id", "run": "run_id"}),
+    Command("add_workflow", AddWorkflowInput, "add_workflow",
+            "Add a ready-made workflow to .github/workflows (python-ci, node-ci, lint, pages, release-on-tag)",
+            group="Actions", aliases={"t": "template", **_BRANCH}),
+    Command("list_repo_secrets", RepoIdentifier, "list_repo_secrets", "List a repository's Actions secrets (names only)",
+            group="Actions"),
+    Command("set_repo_secret", SetSecretInput, "set_repo_secret",
+            "Create or update an Actions secret (encrypted with the repository's public key)", group="Actions"),
+    Command("delete_repo_secret", DeleteSecretInput, "delete_repo_secret", "Delete an Actions secret", group="Actions",
+            destructive=True, aliases=_YES, confirm="Delete the secret '{name}' of {owner}/{repo}"),
     # README ----------------------------------------------------------------
     Command(
         "generate_readmes", GenerateReadmeInput, "generate_and_push_readmes",
@@ -301,6 +382,7 @@ class FieldSpec:
     nullable: bool
     multiline: bool
     gui_default: Any
+    secret: bool = False  # never shown, logged or sent to the LLM
     file: bool = False  # a path on this computer (GUI file picker)
     choices_from: Optional[str] = None  # command whose result fills a GUI dropdown
 
@@ -350,6 +432,7 @@ def field_specs(model: Type[BaseModel]) -> List[FieldSpec]:
             gui_default=extra.get("gui_default", default),
             file=bool(extra.get("file")),
             choices_from=extra.get("choices_from"),
+            secret=bool(extra.get("secret")),
         ))
     return specs
 
@@ -374,6 +457,12 @@ def format_validation_error(exc: ValidationError) -> str:
 
 async def execute(server: Any, command: Command, payload: BaseModel) -> Any:
     return await getattr(server, command.method)(payload)
+
+
+def safe_dump(payload: BaseModel) -> Dict[str, Any]:
+    """Payload fields for logs and displays, with secret values masked."""
+    secret = {s.name for s in field_specs(type(payload)) if s.secret}
+    return {k: ("***" if k in secret else v) for k, v in payload.model_dump(mode="json").items()}
 
 
 def to_jsonable(result: Any) -> Any:

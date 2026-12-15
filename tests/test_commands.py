@@ -24,6 +24,7 @@ def test_destructive_commands():
     assert {c.name for c in COMMANDS if c.destructive} == {
         "delete_repo", "archive_repo", "transfer_repo", "delete_branch", "unprotect_branch",
         "delete_file", "remove_collaborator", "delete_label", "merge_pr",
+        "delete_tag", "delete_release", "delete_repo_secret",
     }
     for command in COMMANDS:
         if command.destructive:

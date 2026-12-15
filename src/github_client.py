@@ -30,6 +30,46 @@ class GitHubAPIError(RuntimeError):
         self.status_code = status_code
 
 
+class MissingScopeError(GitHubAPIError):
+    """The saved login was granted without an OAuth scope this action needs."""
+
+    def __init__(self, scopes: List[str], status_code: int = 403):
+        self.scopes = scopes
+        needed = " or ".join(f"'{s}'" for s in scopes)
+        RuntimeError.__init__(
+            self,
+            f"Your GitHub login does not have the {needed} permission (OAuth scope) this action needs. "
+            "Log out (python main.py logout, or Settings → Log out in the GUI) and log in again to grant it.",
+        )
+        self.status_code = status_code
+
+
+# A granted scope also covers these narrower ones
+IMPLIED_SCOPES = {
+    "repo": {"repo:status", "repo_deployment", "public_repo", "repo:invite", "security_events"},
+    "user": {"read:user", "user:email", "user:follow"},
+    "admin:org": {"write:org", "read:org"},
+    "write:org": {"read:org"},
+}
+
+
+def parse_scopes(header: Optional[str]) -> Optional[set]:
+    """Scopes from an ``X-OAuth-Scopes`` header (None when the header is missing, e.g. fine-grained tokens)."""
+    if header is None:
+        return None
+    granted = {s.strip() for s in header.split(",") if s.strip()}
+    for scope in list(granted):
+        granted |= IMPLIED_SCOPES.get(scope, set())
+    return granted
+
+
+def missing_scopes(granted: Optional[set], needed: List[str]) -> List[str]:
+    """The scopes in *needed* not covered by *granted*; [] when the token's scopes are unknown."""
+    if granted is None:
+        return []
+    return [s for s in needed if s not in granted]
+
+
 class RepoInfo(BaseModel):
     name: str
     owner: str
@@ -180,6 +220,10 @@ class GitHubClient:
             raise ValueError("No GitHub token: log in first or set GITHUB_TOKEN in .env")
         self.base_url = "https://api.github.com"
         self.headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json"}
+        # Updated from every response: what the token may do and how many calls are left
+        self.scopes: Optional[set] = None
+        self.rate_remaining: Optional[int] = None
+        self.rate_limit: Optional[int] = None
         self.client = httpx.AsyncClient(base_url=self.base_url, headers=self.headers, timeout=30.0,
                                         transport=transport, verify=_ssl_context())
         self._sleep = asyncio.sleep
@@ -196,6 +240,7 @@ class GitHubClient:
                     raise
                 await self._sleep(2 ** attempt)
                 continue
+            self._note_headers(response)
             wait = rate_limit_wait(response)
             if wait is not None:
                 # Rate-limited requests were not processed, so every method can be retried.
@@ -210,9 +255,38 @@ class GitHubClient:
                 await self._sleep(2 ** attempt)
                 continue
             if response.status_code >= 400:
+                # GitHub names the scopes an endpoint accepts; say plainly when the login lacks them
+                accepted = [s.strip() for s in response.headers.get("X-Accepted-OAuth-Scopes", "").split(",") if s.strip()]
+                granted = parse_scopes(response.headers.get("X-OAuth-Scopes"))
+                if response.status_code in (403, 404) and accepted and granted is not None \
+                        and not any(s in granted for s in accepted):
+                    raise MissingScopeError(accepted, response.status_code)
                 raise GitHubAPIError(response.status_code, response.text)
             return response
         raise AssertionError("unreachable")
+
+    def _note_headers(self, response: httpx.Response) -> None:
+        if "X-OAuth-Scopes" in response.headers:
+            self.scopes = parse_scopes(response.headers["X-OAuth-Scopes"])
+        remaining, limit = response.headers.get("X-RateLimit-Remaining"), response.headers.get("X-RateLimit-Limit")
+        if remaining and remaining.isdigit():
+            self.rate_remaining = int(remaining)
+        if limit and limit.isdigit():
+            self.rate_limit = int(limit)
+
+    async def get_scopes(self) -> Optional[set]:
+        """The token's OAuth scopes (None if GitHub does not report them, e.g. fine-grained tokens)."""
+        if self.scopes is None:
+            await self._send("GET", "/user")
+        return self.scopes
+
+    async def download(self, url: str) -> bytes:
+        """GET binary content, following GitHub's redirect to its storage (e.g. run logs as a zip)."""
+        return (await self._send("GET", url, follow_redirects=True)).content
+
+    async def upload(self, url: str, data: bytes, content_type: str) -> Any:
+        """POST raw bytes to an absolute URL (release assets go to uploads.github.com)."""
+        return _json(await self._send("POST", url, content=data, headers={"Content-Type": content_type}))
 
     async def request(self, method: str, url: str, **kwargs) -> Any:
         return _json(await self._send(method, url, **kwargs))

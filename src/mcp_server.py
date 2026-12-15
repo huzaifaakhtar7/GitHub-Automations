@@ -24,8 +24,11 @@ from src.github_client import (
 from src.common import (  # noqa: F401 – re-exported for older imports
     NoInput, RepoIdentifier, StrList, _branch_field, _confirm, _require_confirm,
 )
+from src.account import AccountMixin
+from src.actions import ActionsMixin
 from src.issues import IssuesMixin
 from src.pulls import PullsMixin
+from src.releases import ReleasesMixin
 from src.readme_generator import GenerateReadmeInput, GenerateReadmeOutput, ReadmeGenerator
 
 # Local files bigger than this are not uploaded through the Contents API; use git instead.
@@ -231,13 +234,20 @@ def fill_license(body: str, owner: str) -> str:
 # MCP Server – a thin async wrapper around GitHubClient. Each feature
 # area (issues, pull requests, ...) lives in its own module as a mixin.
 # ------------------------------------------------------------
-class MCPServer(IssuesMixin, PullsMixin):
+class MCPServer(AccountMixin, IssuesMixin, PullsMixin, ReleasesMixin, ActionsMixin):
     def __init__(self, token: Optional[str] = None):
         # Token from the argument, the GITHUB_TOKEN env variable, or .env
         self.token = token or get_token()
         if not self.token:
             raise ValueError("No GitHub token: log in first or set GITHUB_TOKEN in .env")
         self.client = GitHubClient(self.token)
+
+    @classmethod
+    def offline(cls) -> "MCPServer":
+        """A server for local commands (logout, scheduler jobs) that never call GitHub."""
+        server = cls.__new__(cls)
+        server.token, server.client = None, None
+        return server
 
     # Repositories -----------------------------------------------------------
     async def _template_files(self, payload: CreateRepoInput) -> List[Tuple[str, str]]:
@@ -399,6 +409,8 @@ class MCPServer(IssuesMixin, PullsMixin):
         path = clean_path(path)
         if not path:
             raise ValueError("A file path is required")
+        if path.startswith(".github/workflows/"):
+            await self._ensure_scopes("workflow")
         sha = await self.client.file_sha(owner, repo, path, branch)
         verb = verb or ("Update" if sha else "Create")
         data = await self.client.put_file(owner, repo, path, content, message or f"{verb} {path}", branch, sha)
@@ -484,4 +496,5 @@ class MCPServer(IssuesMixin, PullsMixin):
         return RepoTreeOutput(files=[], directories=[], default_branch=branch or "main")
 
     async def close(self):
-        await self.client.close()
+        if self.client is not None:
+            await self.client.close()

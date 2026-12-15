@@ -13,6 +13,11 @@ A Python tool for managing your GitHub repositories, from a desktop GUI, the com
 - **Pull requests:** list, show (files and review status), create, update, close/reopen, merge (after checking for
   conflicts and failing checks), request reviewers, reviews and comments. **AI** writes PR descriptions from the
   diff and reviews pull requests. You choose whether to post the findings.
+- **Releases and tags:** list/create/delete tags, create/update/delete releases, upload assets. **AI release notes**
+  group merged PRs and commits since the last release and suggest the next semantic version.
+- **GitHub Actions:** list workflows and runs, show jobs and steps, trigger, re-run, cancel, read the failing
+  step's log, and **AI failure explanations**. Add ready-made workflows (Python CI, Node CI, lint, Pages,
+  release-on-tag) and manage Actions secrets (encrypted locally with the repository's public key).
 - **A real README for every new repo:** `create_repo` adds a README by default: a template with the description and clone steps, or an AI-written one when you give a README prompt. (See [README behaviour](#readme-behaviour).)
 - **README generator for existing repos:**
   - **Template mode:** with no prompt, it writes a root README (description, code folders, clone steps) and a simple README for each folder that contains code.
@@ -80,7 +85,10 @@ Values set as real environment variables take priority over `.env`.
 4. On the app page, tick **Enable Device Flow** and click **Update application**.
 5. Copy the **Client ID** into `.env` as `GITHUB_CLIENT_ID=...`. You don't need a client secret.
 
-On the first login GitHub asks you to approve the scopes `repo` and `delete_repo`.
+On the first login GitHub asks you to approve the scopes `repo`, `delete_repo` and `workflow` (`workflow` is
+needed to write files under `.github/workflows`). If you logged in before this scope was added, commands that
+need it say so: run `python main.py logout` (or **LOGOUT** in the GUI) and log in again.
+`python main.py auth_status` shows your login, the token's scopes and the remaining API rate limit.
 
 ## README behaviour
 
@@ -113,6 +121,8 @@ python main.py
    | **Collaborators** | `list_collaborators`, `add_collaborator`, `remove_collaborator`, `list_invitations`, `cancel_invitation` |
    | **Issues** | `list_issues`, `get_issue`, `create_issue`, `update_issue`, `close_issue`, `reopen_issue`, `comment_issue`, `list_issue_comments`, `lock_issue`, `unlock_issue`, labels, milestones, `draft_issue` |
    | **Pull Requests** | `list_prs`, `get_pr`, `create_pr`, `update_pr`, `close_pr`, `reopen_pr`, `merge_pr`, `request_reviewers`, `list_reviews`, `create_review`, `comment_pr`, `draft_pr_description`, `review_pr` |
+   | **Releases** | `list_tags`, `create_tag`, `delete_tag`, `list_releases`, `get_latest_release`, `create_release`, `update_release`, `delete_release`, `upload_release_asset`, `draft_changelog`, `suggest_next_version` |
+   | **Actions** | `list_workflows`, `list_workflow_runs`, `get_run`, `trigger_workflow`, `rerun_run`, `rerun_failed_jobs`, `cancel_run`, `get_run_logs`, `explain_failure`, `add_workflow`, `list_repo_secrets`, `set_repo_secret`, `delete_repo_secret` |
    | **README** | `generate_readmes` |
 
 3. Fill in the form and click **Run**. Each form is built from the command's input model: text fields, checkboxes, number boxes, dropdowns (permission, visibility, and the `.gitignore` / license lists loaded from GitHub), a text editor for `write_file` content, and a **Browse…** button for `upload_file`. Lists such as topics or status checks are comma-separated.
@@ -224,6 +234,42 @@ python main.py review_pr <owner> <repo> 15                                      
 draft or an out-of-date branch, and merges nothing in those cases. `delete_branch_after` never deletes the
 default branch, a protected branch or a fork's branch. The AI commands send the diff to Groq, capped in size,
 and never send files that look like secrets.
+
+#### Releases and tags
+
+```bash
+python main.py create_tag <owner> <repo> v1.2.0 ref=main
+python main.py create_release <owner> <repo> v1.2.0 name="Version 1.2" generate_notes=true
+python main.py upload_release_asset <owner> <repo> v1.2.0 ./dist/app.zip
+python main.py draft_changelog <owner> <repo>                # AI notes since the last release, then offers create_release
+python main.py draft_changelog <owner> <repo> from_tag=v1.1.0 use_ai=false
+python main.py suggest_next_version <owner> <repo>
+python main.py delete_release <owner> <repo> v1.2.0 delete_tag=true                 # asks for YES
+```
+
+`draft_changelog` groups merged pull requests and commits since the last release (or `from_tag`) into
+Breaking changes, Features, Fixes, Docs and Other, using conventional-commit prefixes (`feat:`, `fix:`, `docs:`)
+and labels. It suggests the next version: breaking changes give a major bump (a minor bump before 1.0.0), features
+a minor bump, everything else a patch. Without a Groq key, `use_ai=false` gives a plain grouped list.
+
+#### GitHub Actions
+
+```bash
+python main.py list_workflow_runs <owner> <repo> status=failure limit=5
+python main.py get_run <owner> <repo> <run_id>
+python main.py get_run_logs <owner> <repo> <run_id> lines=50
+python main.py explain_failure <owner> <repo> <run_id>
+python main.py trigger_workflow <owner> <repo> deploy.yml ref=main inputs='{"env": "staging"}'
+python main.py rerun_failed_jobs <owner> <repo> <run_id>
+python main.py add_workflow <owner> <repo> python-ci        # python-ci, node-ci, lint, pages, release-on-tag
+python main.py set_repo_secret <owner> <repo> PYPI_TOKEN value=...
+python main.py list_repo_secrets <owner> <repo>              # names only
+```
+
+`get_run_logs` downloads the run's log archive and shows the last lines of each failing step (timestamps removed).
+`explain_failure` sends those lines to the AI and returns the likely cause and a fix. The workflow templates
+live in `src/templates/workflows/`. Secret values are encrypted on your computer with the repository's public
+key and are never printed or logged.
 
 ### 3. Command line (flags)
 

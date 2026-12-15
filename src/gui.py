@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from src.commands import (
     COMMANDS, GROUPS, build_payload, commands_in, confirm_message, execute, field_specs,
-    follow_up_for, format_validation_error, get_command, to_jsonable,
+    follow_up_for, format_validation_error, get_command, safe_dump, to_jsonable,
 )
 from src.mcp_server import MCPServer, NoInput
 from src import llm
@@ -208,6 +208,8 @@ class GitHubAutomationApp(tk.Tk):
                 self._show_output("✨ Prompt enhanced (see the prompt box).\n⏳ Reading the repo and writing README files with AI… this can take a minute.")
             elif kind == "job_done":
                 self.run_btn.state(["!disabled"])
+                if event[1] == "logout":
+                    self._logout()
                 self._show_result(event[1], event[2])
             elif kind == "job_error":
                 self.run_btn.state(["!disabled"])
@@ -303,7 +305,7 @@ class GitHubAutomationApp(tk.Tk):
         token = self.token
 
         async def job():
-            mcp = MCPServer(token=token)
+            mcp = MCPServer.offline() if command.local else MCPServer(token=token)
             try:
                 if enhance:
                     payload.user_prompt = await mcp.enhance_readme_prompt(payload)
@@ -314,8 +316,9 @@ class GitHubAutomationApp(tk.Tk):
 
         def worker():
             # Prompts can be long; log only whether there was one
-            log.info("Run started: %s %s enhance=%s", command.name,
-                     payload.model_dump(exclude=set(PROMPT_FIELDS)), enhance)
+            # Secret values are masked; prompts can be long, so only whether there was one
+            logged = {k: v for k, v in safe_dump(payload).items() if k not in PROMPT_FIELDS}
+            log.info("Run started: %s %s enhance=%s", command.name, logged, enhance)
             try:
                 result = asyncio.run(job())
                 log.info("Run finished: %s %s", command.name, result)
@@ -495,7 +498,8 @@ class GitHubAutomationApp(tk.Tk):
                 box.pack(side="left", fill="both", expand=True)
                 self.input_widgets[spec.name] = box
             else:
-                add_entry(spec.label, spec.name, default="" if spec.default is None else str(spec.default))
+                add_entry(spec.label, spec.name, default="" if spec.default is None else str(spec.default),
+                          show="*" if spec.secret else "")
             if spec.name in PROMPT_FIELDS:
                 add_entry("Groq API key (for AI)", "groq_key", default=llm._setting("GROQ_API_KEY") or "", show="*")
                 if command.name == "generate_readmes":
@@ -526,7 +530,7 @@ class GitHubAutomationApp(tk.Tk):
     def _run_command(self):
         command = get_command(self.command_var.get())
         log.info("Run clicked: %s", command.name)
-        if not self.token:
+        if not self.token and not command.local:
             log.info("Run blocked: not logged in")
             messagebox.showwarning("Login required", "Please click LOGIN first.")
             return

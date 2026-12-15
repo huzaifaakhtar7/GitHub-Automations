@@ -160,11 +160,14 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
         payload.confirm = True
 
     # Ensure we have a GitHub token
-    token = get_token()
-    if not token:
-        print("🔐  No token – starting OAuth device flow …")
-        token = start_device_flow()
-    mcp = MCPServer(token=token)
+    if command.local:
+        mcp = MCPServer.offline()
+    else:
+        token = get_token()
+        if not token:
+            print("🔐  No token – starting OAuth device flow …")
+            token = start_device_flow()
+        mcp = MCPServer(token=token)
     try:
         result = await execute(mcp, command, payload)
         print(json.dumps(to_jsonable(result), indent=2))

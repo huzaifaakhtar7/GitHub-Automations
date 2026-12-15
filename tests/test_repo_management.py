@@ -68,6 +68,9 @@ DESTRUCTIVE_ARGS = {
     "remove_collaborator": {"username": "bob"},
     "delete_label": {"name": "bug"},
     "merge_pr": {"number": 1},
+    "delete_tag": {"tag": "v1"},
+    "delete_release": {"tag": "v1"},
+    "delete_repo_secret": {"name": "TOKEN"},
 }
 
 
