@@ -11,7 +11,7 @@ from pydantic import ValidationError
 
 from src.commands import (
     COMMANDS, GROUPS, build_payload, commands_in, confirm_message, execute, field_specs,
-    format_validation_error, get_command, to_jsonable,
+    follow_up_for, format_validation_error, get_command, to_jsonable,
 )
 from src.mcp_server import MCPServer, NoInput
 from src import llm
@@ -367,6 +367,20 @@ class GitHubAutomationApp(tk.Tk):
                 messagebox.showinfo("Done", "\n\n".join(lines))
         else:
             self._show_output(text)
+        self._offer_follow_up(name, result)
+
+    def _offer_follow_up(self, name: str, result):
+        """After an AI draft (issue, PR description, review) ask before creating anything from it."""
+        follow = follow_up_for(get_command(name), result)
+        if follow is None:
+            return
+        command, args = follow
+        preview = "\n".join(f"{k}: {v}" for k, v in args.items() if k not in ("owner", "repo"))
+        if len(preview) > 1500:
+            preview = preview[:1500] + "\n… (see the Output box for the full text)"
+        if messagebox.askyesno(f"Run {command.name}?", f"Run {command.name} on {args.get('owner')}/{args.get('repo')} "
+                               f"with this draft?\n\n{preview}"):
+            self._start_job(command, build_payload(command, args))
 
     # -------------------------------------------------------------------
     # When the selected command changes, rebuild the input widgets

@@ -8,6 +8,11 @@ A Python tool for managing your GitHub repositories, from a desktop GUI, the com
 - **Branches:** list, create, rename, delete, set the default branch, and protect branches (required reviews, status checks, force pushes).
 - **Files:** list folders, read, write (create or update), upload from your computer, and delete files, each as a commit.
 - **Collaborators:** list, invite with a permission, remove, and manage pending invitations.
+- **Issues:** list (without pull requests), create, update, close/reopen, comment, lock; labels (with a standard
+  label preset) and milestones. **AI issue drafts** turn a rough description into a structured issue.
+- **Pull requests:** list, show (files and review status), create, update, close/reopen, merge (after checking for
+  conflicts and failing checks), request reviewers, reviews and comments. **AI** writes PR descriptions from the
+  diff and reviews pull requests. You choose whether to post the findings.
 - **A real README for every new repo:** `create_repo` adds a README by default: a template with the description and clone steps, or an AI-written one when you give a README prompt. (See [README behaviour](#readme-behaviour).)
 - **README generator for existing repos:**
   - **Template mode:** with no prompt, it writes a root README (description, code folders, clone steps) and a simple README for each folder that contains code.
@@ -106,6 +111,8 @@ python main.py
    | **Branches** | `list_branches`, `create_branch`, `delete_branch`, `rename_branch`, `set_default_branch`, `protect_branch`, `unprotect_branch`, `get_branch_protection` |
    | **Files** | `list_files`, `read_file`, `write_file`, `upload_file`, `delete_file` |
    | **Collaborators** | `list_collaborators`, `add_collaborator`, `remove_collaborator`, `list_invitations`, `cancel_invitation` |
+   | **Issues** | `list_issues`, `get_issue`, `create_issue`, `update_issue`, `close_issue`, `reopen_issue`, `comment_issue`, `list_issue_comments`, `lock_issue`, `unlock_issue`, labels, milestones, `draft_issue` |
+   | **Pull Requests** | `list_prs`, `get_pr`, `create_pr`, `update_pr`, `close_pr`, `reopen_pr`, `merge_pr`, `request_reviewers`, `list_reviews`, `create_review`, `comment_pr`, `draft_pr_description`, `review_pr` |
    | **README** | `generate_readmes` |
 
 3. Fill in the form and click **Run**. Each form is built from the command's input model: text fields, checkboxes, number boxes, dropdowns (permission, visibility, and the `.gitignore` / license lists loaded from GitHub), a text editor for `write_file` content, and a **Browse…** button for `upload_file`. Lists such as topics or status checks are comma-separated.
@@ -182,6 +189,41 @@ python main.py remove_collaborator <owner> <repo> <username>   # asks for YES
 ```
 
 Permissions are `pull`, `triage`, `push` (default), `maintain` and `admin`. `add_collaborator` sends an invitation. If the user already has access, only the permission changes.
+
+#### Issues, labels and milestones
+
+```bash
+python main.py list_issues <owner> <repo> state=all labels=bug assignee=<username>
+python main.py create_issue <owner> <repo> "Login fails on Safari" body="Steps…" labels=bug,ui milestone=v1.0
+python main.py update_issue <owner> <repo> 12 state=closed labels=bug
+python main.py comment_issue <owner> <repo> 12 "Fixed in #15"
+python main.py lock_issue <owner> <repo> 12 reason=resolved
+python main.py apply_label_set <owner> <repo>                # standard labels, safe to run again
+python main.py create_label <owner> <repo> "needs info" color=fbca04
+python main.py create_milestone <owner> <repo> v1.0 due_on=2025-06-30
+python main.py draft_issue <owner> <repo> "the login button does nothing on my phone"
+```
+
+`list_issues` leaves out pull requests (GitHub's issues API mixes them in). `draft_issue` asks the AI for a title,
+a structured body (steps to reproduce / expected / actual for bugs, goal / tasks for features) and labels. It
+prints the draft, then asks whether to create it (type `YES`).
+
+#### Pull requests
+
+```bash
+python main.py create_pr <owner> <repo> "Add login" feature/login base=main draft=true
+python main.py get_pr <owner> <repo> 15                      # files changed + review status
+python main.py request_reviewers <owner> <repo> 15 reviewers=alice,bob
+python main.py create_review <owner> <repo> 15 event=APPROVE body="Looks good"
+python main.py merge_pr <owner> <repo> 15 method=squash delete_branch_after=true   # asks for YES
+python main.py draft_pr_description <owner> <repo> feature/login                    # then offers create_pr
+python main.py review_pr <owner> <repo> 15                                          # then offers to post the review
+```
+
+`merge_pr` checks the pull request first. It explains if there are merge conflicts, failing required checks, a
+draft or an out-of-date branch, and merges nothing in those cases. `delete_branch_after` never deletes the
+default branch, a protected branch or a fork's branch. The AI commands send the diff to Groq, capped in size,
+and never send files that look like secrets.
 
 ### 3. Command line (flags)
 

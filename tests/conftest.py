@@ -14,8 +14,11 @@ def github(monkeypatch):
         return await fake.request(method, url, **kwargs)
 
     # The fake returns whole lists; real Link-header paging is tested in test_github_client
-    async def paginate(self, url, params=None, limit=None):
+    async def paginate(self, url, params=None, limit=None, keep=None):
         items = await fake.request("GET", url, params=params)
+        if isinstance(items, dict):  # wrapped lists, e.g. {"total_count": 2, "workflows": [...]}
+            items = next((v for v in items.values() if isinstance(v, list)), [])
+        items = [i for i in items if keep is None or keep(i)]
         return items if limit is None else items[:limit]
 
     monkeypatch.setattr(GitHubClient, "request", request)

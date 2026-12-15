@@ -1,5 +1,6 @@
 """In-memory stand-in for the GitHub REST API, patched over GitHubClient.request."""
 import base64
+import difflib
 import hashlib
 import itertools
 from typing import Any, Dict, List, Optional, Union
@@ -38,6 +39,17 @@ class FakeRepo:
         self.protection: Dict[str, Dict[str, Any]] = {}  # branch -> rules as GitHub returns them
         self.collaborators: Dict[str, str] = {OWNER: "admin"}
         self.invitations: Dict[int, Dict[str, Any]] = {}
+        # Issues and pull requests share one number sequence, like on GitHub.
+        # A PR also has an entry in ``issues`` with a "pull_request" key.
+        self.issues: Dict[int, Dict[str, Any]] = {}
+        self.comments: Dict[int, List[Dict[str, Any]]] = {}
+        self.labels: Dict[str, Dict[str, Any]] = {}  # lower-case name -> label
+        self.milestones: Dict[int, Dict[str, Any]] = {}
+        self.pulls: Dict[int, Dict[str, Any]] = {}
+        self.reviews: Dict[int, List[Dict[str, Any]]] = {}
+        self.check_runs: Dict[str, List[Dict[str, Any]]] = {}  # head sha -> check runs
+        self.commit_log: List[Dict[str, Any]] = []  # oldest first: {"sha", "commit": {"message"}}
+        self.next_number = 1
 
     @property
     def files(self) -> Dict[str, Content]:
@@ -82,6 +94,43 @@ class FakeGitHub:
         self.repos[name] = repo
         return repo
 
+    def add_issue(self, repo: FakeRepo, title: str, **fields: Any) -> Dict[str, Any]:
+        number = repo.next_number
+        repo.next_number += 1
+        labels = [self._label(repo, name) for name in fields.pop("labels", [])]
+        issue = {
+            "number": number, "title": title, "body": "", "state": "open", "labels": labels, "assignees": [],
+            "milestone": None, "comments": 0, "locked": False, "user": {"login": OWNER},
+            "html_url": f"https://github.com/{OWNER}/{repo.name}/issues/{number}",
+            "created_at": "2024-01-01T00:00:00Z", "updated_at": "2024-01-01T00:00:00Z",
+        }
+        issue.update(fields)
+        repo.issues[number] = issue
+        return issue
+
+    def add_pr(self, repo: FakeRepo, head: str, base: str = "main", title: str = "A change", **fields: Any) -> Dict[str, Any]:
+        if head not in repo.heads:
+            repo.heads[head] = dict(repo.files)
+        issue = self.add_issue(repo, title, body=fields.pop("body", ""))
+        number = issue["number"]
+        issue["pull_request"] = {"url": f"/repos/{OWNER}/{repo.name}/pulls/{number}"}
+        issue["html_url"] = f"https://github.com/{OWNER}/{repo.name}/pull/{number}"
+        pr = {
+            "number": number, "title": title, "body": issue["body"], "state": "open", "draft": False,
+            "merged": False, "merged_at": None, "merge_commit_sha": None,
+            "head": {"ref": head, "sha": repo.head_sha(head), "repo": {"full_name": f"{OWNER}/{repo.name}"}},
+            "base": {"ref": base}, "mergeable": True, "mergeable_state": "clean", "requested_reviewers": [],
+            "user": {"login": OWNER}, "html_url": issue["html_url"],
+        }
+        pr.update(fields)
+        repo.pulls[number] = pr
+        repo.reviews[number] = []
+        return pr
+
+    def _label(self, repo: FakeRepo, name: str) -> Dict[str, Any]:
+        # Like GitHub, an unknown label name used on an issue is created
+        return repo.labels.setdefault(name.lower(), {"name": name, "color": "ededed", "description": None})
+
     def calls_to(self, method: str, fragment: str = "") -> List[tuple]:
         return [c for c in self.calls if c[0] == method and fragment in c[1]]
 
@@ -109,6 +158,8 @@ class FakeGitHub:
                 repo.commits = 1
             return repo.info()
 
+        if method == "GET" and path == "/user":
+            return {"login": OWNER}
         if method == "GET" and segs[0] == "gitignore":
             if len(segs) == 2:
                 return sorted(GITIGNORE_TEMPLATES)
@@ -226,8 +277,23 @@ class FakeGitHub:
             repo.head(branch)
             del repo.heads[branch]
             return {}
-        if rest == ["pulls"] and method == "POST":
-            return {"html_url": f"https://github.com/{OWNER}/{repo.name}/pull/1"}
+        if rest[0] == "issues":
+            return self._issues(repo, method, rest[1:], query, body)
+        if rest[0] == "labels":
+            return self._labels(repo, method, rest[1:], body)
+        if rest[0] == "milestones":
+            return self._milestones(repo, method, rest[1:], query, body)
+        if rest[0] == "pulls":
+            return self._pulls(repo, method, rest[1:], query, body)
+        if rest[0] == "compare" and method == "GET":
+            base, _, head = "/".join(rest[1:]).partition("...")
+            return {"files": self._diff(repo.head(base), repo.head(head)), "commits": self._commits_between(repo, base, head)}
+        if rest[0] == "commits" and len(rest) == 3 and method == "GET":
+            if rest[2] == "check-runs":
+                runs = repo.check_runs.get(rest[1], [])
+                return {"total_count": len(runs), "check_runs": runs}
+            if rest[2] == "status":
+                return {"state": "success", "statuses": []}
         raise GitHubAPIError(404, f"Not Found: {method} {url}")
 
     # -- Contents API ----------------------------------------------------
@@ -334,3 +400,202 @@ class FakeGitHub:
             repo.collaborators.pop(user, None)
             return {}
         raise GitHubAPIError(404, f"Not Found: {method} collaborators/{user}")
+
+    # -- Issues ----------------------------------------------------------
+    def _issues(self, repo: FakeRepo, method: str, tail: List[str], query: Dict[str, Any], body: Any) -> Any:
+        if not tail:
+            if method == "GET":
+                items = sorted(repo.issues.values(), key=lambda i: -i["number"])
+                state = query.get("state", "open")
+                if state != "all":
+                    items = [i for i in items if i["state"] == state]
+                if query.get("labels"):
+                    wanted = {l.lower() for l in query["labels"].split(",")}
+                    items = [i for i in items if wanted <= {l["name"].lower() for l in i["labels"]}]
+                if query.get("assignee"):
+                    items = [i for i in items if query["assignee"] in [a["login"] for a in i["assignees"]]]
+                return items
+            if method == "POST":
+                issue = self.add_issue(repo, body["title"], body=body.get("body", ""),
+                                       labels=body.get("labels", []),
+                                       assignees=[{"login": a} for a in body.get("assignees", [])])
+                if body.get("milestone"):
+                    if body["milestone"] not in repo.milestones:
+                        raise GitHubAPIError(422, "milestone invalid")
+                    issue["milestone"] = repo.milestones[body["milestone"]]
+                return issue
+        issue = repo.issues.get(int(tail[0]))
+        if issue is None:
+            raise GitHubAPIError(404, "Not Found")
+        number = issue["number"]
+        if len(tail) == 1:
+            if method == "GET":
+                return issue
+            if method == "PATCH":
+                for key in ("title", "body", "state"):
+                    if key in body:
+                        issue[key] = body[key]
+                        if number in repo.pulls:
+                            repo.pulls[number][key] = body[key]
+                if "labels" in body:
+                    issue["labels"] = [self._label(repo, name) for name in body["labels"]]
+                if "assignees" in body:
+                    issue["assignees"] = [{"login": a} for a in body["assignees"]]
+                return issue
+        if tail[1] == "comments":
+            comments = repo.comments.setdefault(number, [])
+            if method == "GET":
+                return comments
+            if method == "POST":
+                comment = {"id": next(self._ids), "user": {"login": OWNER}, "body": body["body"],
+                           "html_url": f"{issue['html_url']}#comment", "created_at": "2024-01-02T00:00:00Z"}
+                comments.append(comment)
+                issue["comments"] = len(comments)
+                return comment
+        if tail[1] == "lock":
+            issue["locked"] = method == "PUT"
+            issue["active_lock_reason"] = (body or {}).get("lock_reason") if method == "PUT" else None
+            return {}
+        raise GitHubAPIError(404, f"Not Found: {method} issues/{'/'.join(tail)}")
+
+    def _labels(self, repo: FakeRepo, method: str, tail: List[str], body: Any) -> Any:
+        if not tail:
+            if method == "GET":
+                return list(repo.labels.values())
+            if method == "POST":
+                if body["name"].lower() in repo.labels:
+                    raise GitHubAPIError(422, "already_exists")
+                label = {"name": body["name"], "color": body["color"], "description": body.get("description")}
+                repo.labels[body["name"].lower()] = label
+                return label
+        key = tail[0].lower()
+        if key not in repo.labels:
+            raise GitHubAPIError(404, "Not Found")
+        if method == "PATCH":
+            label = repo.labels.pop(key)
+            label["name"] = body.get("new_name", label["name"])
+            label["color"] = body.get("color", label["color"])
+            label["description"] = body.get("description", label["description"])
+            repo.labels[label["name"].lower()] = label
+            return label
+        if method == "DELETE":
+            del repo.labels[key]
+            for issue in repo.issues.values():
+                issue["labels"] = [l for l in issue["labels"] if l["name"].lower() != key]
+            return {}
+        raise GitHubAPIError(404, f"Not Found: {method} labels/{tail[0]}")
+
+    def _milestones(self, repo: FakeRepo, method: str, tail: List[str], query: Dict[str, Any], body: Any) -> Any:
+        if not tail:
+            if method == "GET":
+                state = query.get("state", "open")
+                return [m for m in repo.milestones.values() if state == "all" or m["state"] == state]
+            if method == "POST":
+                number = len(repo.milestones) + 1
+                milestone = {"number": number, "title": body["title"], "state": "open",
+                             "description": body.get("description"), "due_on": body.get("due_on"),
+                             "open_issues": 0, "closed_issues": 0}
+                repo.milestones[number] = milestone
+                return milestone
+        milestone = repo.milestones.get(int(tail[0]))
+        if milestone is None:
+            raise GitHubAPIError(404, "Not Found")
+        if method == "PATCH":
+            milestone.update(body)
+            return milestone
+        raise GitHubAPIError(404, f"Not Found: {method} milestones/{tail[0]}")
+
+    # -- Pull requests ---------------------------------------------------
+    def _pulls(self, repo: FakeRepo, method: str, tail: List[str], query: Dict[str, Any], body: Any) -> Any:
+        if not tail:
+            if method == "GET":
+                items = sorted(repo.pulls.values(), key=lambda p: -p["number"])
+                state = query.get("state", "open")
+                if state != "all":
+                    items = [p for p in items if p["state"] == state]
+                if query.get("base"):
+                    items = [p for p in items if p["base"]["ref"] == query["base"]]
+                if query.get("head"):
+                    items = [p for p in items if f"{OWNER}:{p['head']['ref']}" == query["head"]]
+                return items
+            if method == "POST":
+                for key in ("head", "base"):
+                    if body[key] not in repo.heads:
+                        raise GitHubAPIError(422, f"Validation Failed: {key} branch {body[key]} not found")
+                if any(p["state"] == "open" and p["head"]["ref"] == body["head"] and p["base"]["ref"] == body["base"]
+                       for p in repo.pulls.values()):
+                    raise GitHubAPIError(422, "A pull request already exists")
+                return self.add_pr(repo, body["head"], body["base"], body["title"], body=body.get("body", ""),
+                                   draft=body.get("draft", False))
+        pr = repo.pulls.get(int(tail[0]))
+        if pr is None:
+            raise GitHubAPIError(404, "Not Found")
+        number = pr["number"]
+        if len(tail) == 1:
+            if method == "GET":
+                return pr
+            if method == "PATCH":
+                for key in ("title", "body", "state"):
+                    if key in body:
+                        pr[key] = repo.issues[number][key] = body[key]
+                if "base" in body:
+                    pr["base"] = {"ref": body["base"]}
+                return pr
+        action = tail[1]
+        if action == "files" and method == "GET":
+            return self._diff(repo.head(pr["base"]["ref"]), repo.head(pr["head"]["ref"]))
+        if action == "reviews":
+            if method == "GET":
+                return repo.reviews[number]
+            if method == "POST":
+                for c in body.get("comments", []):
+                    if c.get("line") and c["path"] not in repo.head(pr["head"]["ref"]):
+                        raise GitHubAPIError(422, "Unprocessable Entity: path not in diff")
+                states = {"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED"}
+                review = {"id": next(self._ids), "user": {"login": OWNER}, "state": states[body["event"]],
+                          "body": body.get("body", ""), "comments": body.get("comments", []),
+                          "submitted_at": "2024-01-03T00:00:00Z"}
+                repo.reviews[number].append(review)
+                return review
+        if action == "requested_reviewers" and method == "POST":
+            pr["requested_reviewers"] += [{"login": u} for u in body.get("reviewers", [])]
+            return pr
+        if action == "merge" and method == "PUT":
+            if pr["merged"]:
+                raise GitHubAPIError(405, "Pull Request is not mergeable")
+            if pr["mergeable"] is False:
+                raise GitHubAPIError(405, "Pull Request is not mergeable")
+            repo.head(pr["base"]["ref"]).update(repo.head(pr["head"]["ref"]))
+            repo.commits += 1
+            sha = f"merge{number}"
+            repo.commit_log.append({"sha": sha, "commit": {"message": body.get("commit_title") or f"Merge pull request #{number}"}})
+            pr.update(merged=True, state="closed", merged_at="2024-01-04T00:00:00Z", merge_commit_sha=sha)
+            repo.issues[number]["state"] = "closed"
+            return {"merged": True, "sha": sha}
+        raise GitHubAPIError(404, f"Not Found: {method} pulls/{'/'.join(tail)}")
+
+    @staticmethod
+    def _diff(old: Dict[str, Content], new: Dict[str, Content]) -> List[Dict[str, Any]]:
+        """Changed files between two branch snapshots, shaped like GitHub's compare/files API."""
+        files = []
+        for path in sorted(set(old) | set(new)):
+            before, after = old.get(path), new.get(path)
+            if before == after:
+                continue
+            status = "added" if before is None else "removed" if after is None else "modified"
+            entry: Dict[str, Any] = {"filename": path, "status": status, "additions": 0, "deletions": 0}
+            if not isinstance(before, bytes) and not isinstance(after, bytes):
+                lines = list(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(), lineterm="", n=3))[2:]
+                entry["patch"] = "\n".join(lines)
+                entry["additions"] = sum(1 for l in lines if l.startswith("+"))
+                entry["deletions"] = sum(1 for l in lines if l.startswith("-"))
+            files.append(entry)
+        return files
+
+    @staticmethod
+    def _commits_between(repo: FakeRepo, base: str, head: str) -> List[Dict[str, Any]]:
+        shas = [c["sha"] for c in repo.commit_log]
+        start = shas.index(base) + 1 if base in shas else 0
+        end = shas.index(head) + 1 if head in shas else len(shas)
+        # Two branch names: every logged commit counts as being on the head branch
+        return repo.commit_log[start:end]

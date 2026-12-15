@@ -1,10 +1,13 @@
 import asyncio
 import base64
+import functools
 import re
+import ssl
 import time
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 from urllib.parse import quote
 
+import certifi
 import httpx
 from pydantic import BaseModel, field_validator
 
@@ -155,6 +158,12 @@ def rate_limit_wait(response: httpx.Response) -> Optional[float]:
     return 60.0 if response.status_code == 429 else None
 
 
+@functools.lru_cache(maxsize=1)
+def _ssl_context() -> ssl.SSLContext:
+    # Building a context reads the whole CA bundle (slow on Windows); every client shares one.
+    return ssl.create_default_context(cafile=certifi.where())
+
+
 def _json(response: httpx.Response) -> Any:
     # Some endpoints (e.g. DELETE /repos) return 204 No Content
     if response.status_code == 204 or not response.content:
@@ -171,7 +180,8 @@ class GitHubClient:
             raise ValueError("No GitHub token: log in first or set GITHUB_TOKEN in .env")
         self.base_url = "https://api.github.com"
         self.headers = {"Authorization": f"Bearer {self.token}", "Accept": "application/vnd.github+json"}
-        self.client = httpx.AsyncClient(base_url=self.base_url, headers=self.headers, timeout=30.0, transport=transport)
+        self.client = httpx.AsyncClient(base_url=self.base_url, headers=self.headers, timeout=30.0,
+                                        transport=transport, verify=_ssl_context())
         self._sleep = asyncio.sleep
 
     async def _send(self, method: str, url: str, **kwargs) -> httpx.Response:
@@ -207,8 +217,12 @@ class GitHubClient:
     async def request(self, method: str, url: str, **kwargs) -> Any:
         return _json(await self._send(method, url, **kwargs))
 
-    async def paginate(self, url: str, params: Optional[Dict[str, Any]] = None, limit: Optional[int] = None) -> List[Any]:
-        """GET every page of a list endpoint by following the ``Link: rel="next"`` header."""
+    async def paginate(self, url: str, params: Optional[Dict[str, Any]] = None, limit: Optional[int] = None,
+                       keep: Optional[Callable[[Any], bool]] = None) -> List[Any]:
+        """GET every page of a list endpoint by following the ``Link: rel="next"`` header.
+
+        *keep* filters items before *limit* counts them (e.g. issues without pull requests).
+        """
         items: List[Any] = []
         next_url: Optional[str] = url
         next_params: Optional[Dict[str, Any]] = {"per_page": 100, **(params or {})}
@@ -218,7 +232,7 @@ class GitHubClient:
             # Search-style endpoints wrap the list, e.g. {"total_count": 3, "items": [...]}
             if isinstance(page, dict):
                 page = next((v for v in page.values() if isinstance(v, list)), [])
-            items.extend(page)
+            items.extend(item for item in page if keep is None or keep(item))
             if limit is not None and len(items) >= limit:
                 return items[:limit]
             # The next URL already carries the query string

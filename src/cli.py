@@ -11,6 +11,7 @@ from src.commands import (
 )
 from src.github_auth import get_token, start_device_flow
 from src.mcp_server import MCPServer
+from src.run import offer_follow_up
 
 
 def _flag(name: str) -> str:
@@ -68,6 +69,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
     try:
         result = await execute(mcp, command, payload)
         print(json.dumps(to_jsonable(result), indent=2))
+        await offer_follow_up(mcp, command, result)
     finally:
         await mcp.close()
 

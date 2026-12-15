@@ -1,4 +1,6 @@
+import json
 import re
+from typing import Any
 
 from groq import Groq
 
@@ -38,3 +40,18 @@ def chat(system: str, user: str, max_tokens: int = 2048, temperature: float = 0.
         max_tokens=max_tokens,
     )
     return strip_code_fence(response.choices[0].message.content or "")
+
+
+def parse_json(text: str) -> Any:
+    """Parse a JSON object from an LLM answer, tolerating ``` fences and stray prose around it."""
+    text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text.strip())
+    try:
+        return json.loads(text)
+    except json.JSONDecodeError:
+        match = re.search(r"\{.*\}", text, flags=re.DOTALL)
+        if not match:
+            raise RuntimeError(f"The AI answer was not JSON.\nRaw output: {text}") from None
+        try:
+            return json.loads(match.group(0))
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"The AI answer was not valid JSON: {exc}\nRaw output: {text}") from exc

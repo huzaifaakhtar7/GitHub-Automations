@@ -1,9 +1,9 @@
 import datetime
 import re
 from pathlib import Path
-from typing import Annotated, List, Optional, Dict, Any, Literal, Tuple
+from typing import List, Optional, Dict, Any, Literal, Tuple
 
-from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 # Import the GitHub client we built earlier
 from src.github_auth import get_token
@@ -21,6 +21,11 @@ from src.github_client import (
     RepoInfo,
     clean_path,
 )
+from src.common import (  # noqa: F401 – re-exported for older imports
+    NoInput, RepoIdentifier, StrList, _branch_field, _confirm, _require_confirm,
+)
+from src.issues import IssuesMixin
+from src.pulls import PullsMixin
 from src.readme_generator import GenerateReadmeInput, GenerateReadmeOutput, ReadmeGenerator
 
 # Local files bigger than this are not uploaded through the Contents API; use git instead.
@@ -28,37 +33,10 @@ MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 TOPIC_PATTERN = re.compile(r"^[a-z0-9][a-z0-9-]{0,49}$")
 
 
-def _split_list(value: Any) -> Any:
-    # "a, b,c" (CLI, GUI, LLM) -> ["a", "b", "c"]
-    if isinstance(value, str):
-        return [part.strip() for part in value.split(",") if part.strip()]
-    return value
-
-
-# A list of strings that also accepts one comma-separated string
-StrList = Annotated[List[str], BeforeValidator(_split_list)]
-
-
-def _confirm(what: str):
-    return Field(False, title="Confirm", description=f"Must be true – {what}")
-
-
-def _branch_field(what: str = "Branch to use"):
-    return Field(None, title="Branch (optional)", description=f"{what}; empty = the default branch")
-
-
-def _require_confirm(payload: BaseModel, action: str) -> None:
-    if not getattr(payload, "confirm", False):
-        raise ValueError(f"{action} requires explicit confirm=True")
-
-
 # ------------------------------------------------------------
 # MCP tool input models. Titles/descriptions double as GUI labels,
 # CLI help and the tool docs the agent sends to the LLM.
 # ------------------------------------------------------------
-class NoInput(BaseModel):
-    pass
-
 class CreateRepoInput(BaseModel):
     name: str = Field(title="Repository name", description="Name of the new repository")
     description: Optional[str] = Field(
@@ -89,10 +67,6 @@ class CreateRepoOutput(BaseModel):
     readme_error: Optional[str] = None
     extra_files: List[str] = []  # .gitignore / LICENSE added after the README
     extra_files_error: Optional[str] = None
-
-class RepoIdentifier(BaseModel):
-    owner: str = Field(title="Owner", description="Owner username or organisation")
-    repo: str = Field(title="Repo", description="Repository name")
 
 class UpdateRepoInput(BaseModel):
     owner: str = Field(title="Owner", description="Owner username or organisation")
@@ -254,9 +228,10 @@ def fill_license(body: str, owner: str) -> str:
     return body.replace("[year]", str(datetime.date.today().year)).replace("[fullname]", owner)
 
 # ------------------------------------------------------------
-# MCP Server – a thin async wrapper around GitHubClient
+# MCP Server – a thin async wrapper around GitHubClient. Each feature
+# area (issues, pull requests, ...) lives in its own module as a mixin.
 # ------------------------------------------------------------
-class MCPServer:
+class MCPServer(IssuesMixin, PullsMixin):
     def __init__(self, token: Optional[str] = None):
         # Token from the argument, the GITHUB_TOKEN env variable, or .env
         self.token = token or get_token()

@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from src.commands import (
     COMMANDS, GROUPS, Command, build_payload, commands_in, confirm_message, execute, field_specs,
-    format_validation_error, get_command, to_jsonable,
+    follow_up_for, format_validation_error, get_command, to_jsonable,
 )
 from src.mcp_server import MCPServer
 from src.github_auth import get_token, start_device_flow
@@ -38,6 +38,8 @@ def print_help(name: Optional[str] = None) -> None:
         for spec in field_specs(command.input_model):
             if spec.kind == "list":
                 hint = "comma-separated list"
+            elif spec.kind == "json":
+                hint = "JSON"
             elif spec.choices:
                 hint = "/".join(spec.choices)
             else:
@@ -80,6 +82,8 @@ def _prompt_interactively() -> Optional[Tuple[Command, Dict[str, Any]]]:
     for spec in field_specs(command.input_model):
         if spec.kind == "bool":
             hint = f"true/false, default {str(spec.default).lower()}"
+        elif spec.kind == "json":
+            hint = "JSON, optional"
         elif spec.kind == "list":
             hint = "comma-separated" + ("" if spec.required else ", optional")
         elif spec.choices:
@@ -90,6 +94,27 @@ def _prompt_interactively() -> Optional[Tuple[Command, Dict[str, Any]]]:
         if value:
             data[spec.name] = value
     return command, data
+
+def ask(prompt: str) -> str:
+    """input() that treats a closed stdin (scripts, scheduled runs) as "no"."""
+    try:
+        return input(prompt)
+    except EOFError:
+        return ""
+
+
+async def offer_follow_up(mcp: MCPServer, command: Command, result: Any) -> None:
+    """After an AI draft, offer to run the command that uses it (e.g. create the drafted issue)."""
+    follow = follow_up_for(command, result)
+    if follow is None:
+        return
+    follow_command, args = follow
+    if ask(f"\n➡️  Run {follow_command.name} with this result? Type YES to confirm: ").strip().upper() != "YES":
+        print(f"Nothing else was done. You can run {follow_command.name} yourself later.")
+        return
+    follow_result = await execute(mcp, follow_command, build_payload(follow_command, args))
+    print(json.dumps(to_jsonable(follow_result), indent=2))
+
 
 async def main_async(argv: Optional[List[str]] = None) -> None:
     argv = sys.argv[1:] if argv is None else argv
@@ -143,6 +168,7 @@ async def main_async(argv: Optional[List[str]] = None) -> None:
     try:
         result = await execute(mcp, command, payload)
         print(json.dumps(to_jsonable(result), indent=2))
+        await offer_follow_up(mcp, command, result)
     finally:
         await mcp.close()
 

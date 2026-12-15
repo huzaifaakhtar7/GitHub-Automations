@@ -38,10 +38,36 @@ from src.mcp_server import (
     UploadFileInput,
     WriteFileInput,
 )
+from src.common import NumberInput
+from src.issues import (
+    ApplyLabelSetInput,
+    CommentInput,
+    CreateIssueInput,
+    CreateMilestoneInput,
+    DeleteLabelInput,
+    DraftIssueInput,
+    LabelInput,
+    ListIssuesInput,
+    ListMilestonesInput,
+    LockIssueInput,
+    MilestoneNumberInput,
+    UpdateIssueInput,
+    UpdateLabelInput,
+    UpdateMilestoneInput,
+)
+from src.pulls import (
+    CreatePRInput,
+    CreateReviewInput,
+    DraftPRInput,
+    ListPRsInput,
+    MergePRInput,
+    RequestReviewersInput,
+    UpdatePRInput,
+)
 from src.readme_generator import GenerateReadmeInput
 
 # GUI tabs / help sections, in display order
-GROUPS = ("Repos", "Branches", "Files", "Collaborators", "README")
+GROUPS = ("Repos", "README", "Branches", "Files", "Collaborators", "Issues", "Pull Requests")
 
 
 @dataclass(frozen=True)
@@ -59,11 +85,15 @@ class Command:
     group: str = "Repos"
     # What a destructive command is about to do, formatted with the payload's fields
     confirm: str = ""
+    # Command offered next with the result's follow_up_args(), e.g. draft_issue -> create_issue.
+    # Front ends show the result and ask before running it.
+    follow_up: Optional[str] = None
 
 
 # Destructive commands accept "yes"/"-y" as well as "confirm"
 _YES = {"y": "confirm", "yes": "confirm"}
 _BRANCH = {"b": "branch"}
+_NUM = {"n": "number", "issue": "number", "pr": "number"}
 
 COMMANDS: List[Command] = [
     # Repos ---------------------------------------------------------------
@@ -160,6 +190,73 @@ COMMANDS: List[Command] = [
         "Cancel a pending invitation (by invitation ID or username)",
         group="Collaborators", aliases={"id": "invitation_id", "user": "username"},
     ),
+    # Issues ----------------------------------------------------------------
+    Command("list_issues", ListIssuesInput, "list_issues", "List a repository's issues (pull requests are left out)",
+            group="Issues", aliases={"l": "limit", "label": "labels"}),
+    Command("get_issue", NumberInput, "get_issue", "Show one issue", group="Issues", aliases=_NUM),
+    Command("create_issue", CreateIssueInput, "create_issue", "Open a new issue with optional labels, assignees and milestone",
+            group="Issues", aliases={"t": "title", "label": "labels", "assignee": "assignees"}),
+    Command("update_issue", UpdateIssueInput, "update_issue", "Change an issue's title, body, state, labels or assignees",
+            group="Issues", aliases={**_NUM, "label": "labels", "assignee": "assignees"}),
+    Command("close_issue", NumberInput, "close_issue", "Close an issue", group="Issues", aliases=_NUM),
+    Command("reopen_issue", NumberInput, "reopen_issue", "Reopen a closed issue", group="Issues", aliases=_NUM),
+    Command("comment_issue", CommentInput, "comment_issue", "Add a comment to an issue", group="Issues",
+            aliases={**_NUM, "comment": "body", "m": "body"}),
+    Command("list_issue_comments", NumberInput, "list_issue_comments", "List the comments on an issue or pull request",
+            group="Issues", aliases=_NUM),
+    Command("lock_issue", LockIssueInput, "lock_issue", "Lock an issue's conversation", group="Issues", aliases=_NUM),
+    Command("unlock_issue", NumberInput, "unlock_issue", "Unlock an issue's conversation", group="Issues", aliases=_NUM),
+    Command("list_labels", RepoIdentifier, "list_labels", "List a repository's labels", group="Issues"),
+    Command("create_label", LabelInput, "create_label", "Create a label", group="Issues",
+            aliases={"c": "color", "colour": "color"}),
+    Command("update_label", UpdateLabelInput, "update_label", "Rename a label or change its colour or description",
+            group="Issues", aliases={"colour": "color"}),
+    Command("delete_label", DeleteLabelInput, "delete_label", "Delete a label from a repository", group="Issues",
+            destructive=True, aliases=_YES, confirm="Delete the label '{name}' from {owner}/{repo} (and from every issue)"),
+    Command("apply_label_set", ApplyLabelSetInput, "apply_label_set",
+            "Create or update a standard label set (bug, feature, docs, priorities, ...) without duplicates",
+            group="Issues"),
+    Command("list_milestones", ListMilestonesInput, "list_milestones", "List a repository's milestones", group="Issues"),
+    Command("create_milestone", CreateMilestoneInput, "create_milestone", "Create a milestone", group="Issues",
+            aliases={"due": "due_on"}),
+    Command("update_milestone", UpdateMilestoneInput, "update_milestone",
+            "Change a milestone's title, description, due date or state", group="Issues", aliases={"due": "due_on"}),
+    Command("close_milestone", MilestoneNumberInput, "close_milestone", "Close a milestone", group="Issues"),
+    Command("draft_issue", DraftIssueInput, "draft_issue",
+            "AI: turn a rough description into an issue title, structured body and suggested labels "
+            "(nothing is created until you confirm)",
+            group="Issues", aliases={"d": "description", "text": "description"}, follow_up="create_issue"),
+    # Pull requests -----------------------------------------------------------
+    Command("list_prs", ListPRsInput, "list_prs", "List a repository's pull requests", group="Pull Requests",
+            aliases={"l": "limit"}),
+    Command("get_pr", NumberInput, "get_pr", "Show a pull request with its changed files and review status",
+            group="Pull Requests", aliases=_NUM),
+    Command("create_pr", CreatePRInput, "create_pr", "Open a pull request from one branch into another",
+            group="Pull Requests", aliases={"t": "title", "from": "head", "into": "base"}),
+    Command("update_pr", UpdatePRInput, "update_pr", "Change a pull request's title, description or base branch",
+            group="Pull Requests", aliases=_NUM),
+    Command("close_pr", NumberInput, "close_pr", "Close a pull request without merging", group="Pull Requests",
+            aliases=_NUM),
+    Command("reopen_pr", NumberInput, "reopen_pr", "Reopen a closed pull request", group="Pull Requests", aliases=_NUM),
+    Command("merge_pr", MergePRInput, "merge_pr",
+            "Merge a pull request after checking for conflicts and failing required checks",
+            group="Pull Requests", destructive=True,
+            aliases={**_YES, **_NUM, "m": "method", "delete_branch": "delete_branch_after"},
+            confirm="Merge PR #{number} of {owner}/{repo} ({method})"),
+    Command("request_reviewers", RequestReviewersInput, "request_reviewers", "Ask users or teams to review a pull request",
+            group="Pull Requests", aliases={**_NUM, "reviewer": "reviewers", "teams": "team_reviewers"}),
+    Command("list_reviews", NumberInput, "list_reviews", "List a pull request's reviews", group="Pull Requests",
+            aliases=_NUM),
+    Command("create_review", CreateReviewInput, "create_review",
+            "Approve, request changes on, or comment on a pull request", group="Pull Requests", aliases=_NUM),
+    Command("comment_pr", CommentInput, "comment_pr", "Add a comment to a pull request's conversation",
+            group="Pull Requests", aliases={**_NUM, "comment": "body", "m": "body"}),
+    Command("draft_pr_description", DraftPRInput, "draft_pr_description",
+            "AI: read the diff between two branches and write a PR title, summary, change list and testing notes",
+            group="Pull Requests", aliases={"from": "head", "into": "base"}, follow_up="create_pr"),
+    Command("review_pr", NumberInput, "review_pr",
+            "AI: review a pull request's diff and list findings (file, line, severity); you choose whether to post them",
+            group="Pull Requests", aliases=_NUM, follow_up="create_review"),
     # README ----------------------------------------------------------------
     Command(
         "generate_readmes", GenerateReadmeInput, "generate_and_push_readmes",
@@ -197,7 +294,7 @@ class FieldSpec:
     name: str
     label: str
     help: str
-    kind: str  # "bool", "int", "list" (of strings) or "str"
+    kind: str  # "bool", "int", "list" (of strings), "json" or "str"
     required: bool
     default: Any
     choices: Optional[List[str]]
@@ -217,9 +314,16 @@ def field_specs(model: Type[BaseModel]) -> List[FieldSpec]:
         annotation, nullable = info.annotation, False
         if typing.get_origin(annotation) in _UNION_TYPES:
             args = [a for a in typing.get_args(annotation) if a is not type(None)]
-            nullable, annotation = len(args) < len(typing.get_args(annotation)), args[0]
+            nullable = len(args) < len(typing.get_args(annotation))
+            # Optional[int | str] (a number or a name) is entered as text
+            annotation = args[0] if len(args) == 1 else str
+        if typing.get_origin(annotation) is typing.Annotated:
+            annotation = typing.get_args(annotation)[0]
+        extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
         choices = None
-        if typing.get_origin(annotation) is typing.Literal:
+        if extra.get("json"):
+            kind = "json"
+        elif typing.get_origin(annotation) is typing.Literal:
             choices, kind = [str(a) for a in typing.get_args(annotation)], "str"
         elif annotation is bool and nullable:
             # Optional[bool]: true / false / leave unchanged
@@ -232,7 +336,6 @@ def field_specs(model: Type[BaseModel]) -> List[FieldSpec]:
             kind = "list"
         else:
             kind = "str"
-        extra = info.json_schema_extra if isinstance(info.json_schema_extra, dict) else {}
         default = None if info.is_required() else info.get_default(call_default_factory=True)
         specs.append(FieldSpec(
             name=name,
@@ -281,9 +384,17 @@ def to_jsonable(result: Any) -> Any:
     return result
 
 
+def follow_up_for(command: Command, result: Any) -> Optional[Tuple[Command, Dict[str, Any]]]:
+    """The command offered after *result* (e.g. create_issue after draft_issue) and its arguments."""
+    if not command.follow_up or not hasattr(result, "follow_up_args"):
+        return None
+    args = result.follow_up_args()
+    return (get_command(command.follow_up), args) if args else None
+
+
 def describe_commands() -> str:
     """Tool documentation for the LLM, generated from the input models."""
-    type_names = {"bool": "boolean", "int": "integer", "str": "string", "list": "list of strings"}
+    type_names = {"bool": "boolean", "int": "integer", "str": "string", "list": "list of strings", "json": "JSON"}
     lines = []
     for command in COMMANDS:
         lines.append(f"- {command.name}: {command.description}"

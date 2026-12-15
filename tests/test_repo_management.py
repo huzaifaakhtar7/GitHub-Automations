@@ -66,6 +66,8 @@ DESTRUCTIVE_ARGS = {
     "unprotect_branch": {"branch": "main"},
     "delete_file": {"path": "a.txt"},
     "remove_collaborator": {"username": "bob"},
+    "delete_label": {"name": "bug"},
+    "merge_pr": {"number": 1},
 }
 
 

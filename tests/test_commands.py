@@ -23,7 +23,7 @@ def test_every_command_maps_to_an_mcp_coroutine():
 def test_destructive_commands():
     assert {c.name for c in COMMANDS if c.destructive} == {
         "delete_repo", "archive_repo", "transfer_repo", "delete_branch", "unprotect_branch",
-        "delete_file", "remove_collaborator",
+        "delete_file", "remove_collaborator", "delete_label", "merge_pr",
     }
     for command in COMMANDS:
         if command.destructive:
