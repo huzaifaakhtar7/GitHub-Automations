@@ -244,3 +244,12 @@ def test_dry_run_result_has_no_result_dialog(app, dialogs, name):
 
 def test_dpi_awareness_is_safe_everywhere():
     gui.enable_dpi_awareness()  # no-op off Windows, never raises
+
+
+def test_table_columns_fit_their_values(app):
+    """Real testing: columns were sized by header length only, so titles and logins were cut off."""
+    long_title = "Clicking Save twice creates duplicate records"
+    app._show_result("list_issues", [{"number": 1, "title": long_title}])
+    title_width = app.table.column("title", "width")
+    assert title_width >= gui.tkfont.nametofont("TkDefaultFont").measure(long_title)
+    assert app.table.column("number", "width") < title_width

@@ -15,6 +15,7 @@ import tkinter as tk
 import webbrowser
 from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
+from tkinter import font as tkfont
 from typing import Any, Dict, List, Optional
 
 from pydantic import ValidationError
@@ -966,9 +967,13 @@ class GitHubAutomationApp(tk.Tk):
         for row in rows[:50]:
             columns += [k for k in row if k not in columns]
         self.table.configure(columns=columns)
+        # Wide enough for the header and the first rows' values (measured in the real font), capped
+        font = tkfont.nametofont("TkDefaultFont")
         for column in columns:
             self.table.heading(column, text=column)
-            self.table.column(column, width=max(80, min(320, 9 * len(column) + 40)), stretch=True)
+            texts = [column] + [cell(row.get(column)) for row in rows[:50]]
+            width = max(font.measure(t) for t in texts) + 24
+            self.table.column(column, width=max(70, min(380, width)), stretch=False)
         self._row_urls = {}
         for row in rows[:MAX_TABLE_ROWS]:
             item = self.table.insert("", tk.END, values=[cell(row.get(c)) for c in columns])
