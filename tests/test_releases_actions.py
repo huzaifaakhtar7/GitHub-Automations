@@ -358,6 +358,12 @@ def test_templates_work_in_repos_without_lock_files(template):
     assert '"3.9"' not in text  # no longer available on ubuntu-latest
 
 
+@pytest.mark.parametrize("template", ["python-ci", "node-ci", "lint", "pages"])
+def test_templates_can_be_triggered_manually(template):
+    """trigger_workflow needs an `on: workflow_dispatch` trigger; without it a fresh template cannot be started."""
+    assert "\n  workflow_dispatch:\n" in workflow_template(template)
+
+
 def test_python_ci_treats_no_tests_as_success():
     assert "python -m pytest -q || [ $? -eq 5 ]" in workflow_template("python-ci")
 
