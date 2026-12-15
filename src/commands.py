@@ -604,6 +604,45 @@ def follow_up_for(command: Command, result: Any) -> Optional[Tuple[Command, Dict
     return (get_command(command.follow_up), args) if args else None
 
 
+# Repository selection of the bulk commands, documented once for the LLM
+_SELECTION_FIELDS = {"repos", "all_repos", "match_name", "match_topic", "match_visibility", "match_language",
+                     "include_archived", "include_forks"}
+# Set by the user or the front end, never by the LLM
+_HIDDEN_FROM_LLM = {"confirm", "dry_run"}
+MAX_LLM_DESCRIPTION = 90
+
+
+def describe_commands_compact() -> str:
+    """Short tool list for the agent: one line per command.
+
+    The full list (describe_commands) is ~11,000 tokens – more than Groq's free tier allows per minute.
+    """
+    tags = {"bool": ":bool", "int": ":int", "list": ":list", "json": ":json", "str": ""}
+    lines = [
+        "Notation: name(arg, optional?, typed:int, choice:a|b). <repos> = pick repositories with "
+        "repos:list (\"name\" or \"owner/name\") or all_repos:bool or match_name (glob) / match_topic / "
+        "match_visibility:public|private / match_language.",
+    ]
+    for command in COMMANDS:
+        args: List[str] = []
+        specs = [s for s in field_specs(command.input_model) if s.name not in _HIDDEN_FROM_LLM]
+        if any(s.name in _SELECTION_FIELDS for s in specs):
+            args.append("<repos>")
+        for spec in specs:
+            if spec.name in _SELECTION_FIELDS:
+                continue
+            choices = "|".join(spec.choices) if spec.choices else ""
+            tag = ":" + choices if choices and len(choices) <= 60 else tags[spec.kind]
+            args.append(spec.name + ("" if spec.required else "?") + tag)
+        flags = " [destructive]" if command.destructive else ""
+        flags += " [previews first]" if command.preview else ""
+        description = command.description
+        if len(description) > MAX_LLM_DESCRIPTION:
+            description = description[:MAX_LLM_DESCRIPTION].rsplit(" ", 1)[0] + "…"
+        lines.append(f"- {command.name}({', '.join(args)}){flags}: {description}")
+    return "\n".join(lines)
+
+
 def describe_commands() -> str:
     """Tool documentation for the LLM, generated from the input models."""
     type_names = {"bool": "boolean", "int": "integer", "str": "string", "list": "list of strings", "json": "JSON"}

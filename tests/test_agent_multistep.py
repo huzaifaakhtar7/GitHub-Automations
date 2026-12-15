@@ -107,7 +107,10 @@ def test_resolve_references():
 
 def test_system_prompt_lists_tools_from_registry():
     prompt = GroqAgent.system_prompt("Last repository: me/x")
-    assert "- delete_repo:" in prompt and "(destructive – the user must confirm)" in prompt
+    assert "- delete_repo(owner, repo) [destructive]: Delete a repository permanently" in prompt
+    assert "- bulk_archive(<repos>) [destructive] [previews first]:" in prompt
+    assert "- list_repos(visibility?:all|public|private, limit?:int):" in prompt
+    assert "confirm" not in prompt.split("Rules:")[0]  # the LLM never sets confirm
     assert "{{stepN.field}}" in prompt and "Last repository: me/x" in prompt
 
 

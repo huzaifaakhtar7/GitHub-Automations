@@ -408,7 +408,7 @@ def test_agent_prompt_lists_new_tools():
     prompt = GroqAgent.system_prompt()
     for name in ("protect_branch", "write_file", "add_collaborator", "set_topics"):
         assert name in prompt
-    assert "delete_file: Delete a file in a new commit (destructive" in prompt
+    assert "- delete_file(owner, repo, path, message?, branch?) [destructive]: Delete a file in a new commit" in prompt
 
 
 async def test_agent_destructive_needs_yes(github, capsys):

@@ -15,3 +15,36 @@ def test_redirected_output_does_not_crash_on_emoji(tmp_path):
                           capture_output=True, timeout=60)
     assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
     assert "❓ Unknown command: no_such_command" in done.stdout.decode("utf-8")
+
+
+def test_agent_prompt_fits_groq_free_tier():
+    """Bug 3: the agent's system prompt was ~11,000 tokens; Groq's free tier allows 8,000 tokens per minute
+    (prompt + max_tokens), so every request failed with HTTP 413 before planning."""
+    from src.agent import PLAN_MAX_TOKENS, GroqAgent
+
+    prompt_tokens = len(GroqAgent.system_prompt("Last repository: me/app")) / 3.5  # conservative chars per token
+    assert prompt_tokens + PLAN_MAX_TOKENS < 6500  # leaves room for the request and session memory
+
+
+async def test_agent_reports_llm_errors_instead_of_crashing(github):
+    """Bug 3 (part 2): a failed LLM call (rate limit, no key) escaped agent.handle as a raw exception."""
+    from unittest.mock import patch
+
+    from src.agent import GroqAgent
+
+    said = []
+
+    class UI:
+        def say(self, text):
+            said.append(text)
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("Error code: 413 - Request too large")
+
+    agent = GroqAgent(token="dummy", ui=UI())
+    try:
+        with patch("src.llm.chat", fail):
+            assert await agent.handle("create a repo") is None
+    finally:
+        await agent.mcp.close()
+    assert said == ["❌ Could not plan the request: Error code: 413 - Request too large"]

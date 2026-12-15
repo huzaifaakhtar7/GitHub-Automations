@@ -21,7 +21,7 @@ from pydantic import BaseModel, ValidationError
 
 from src import llm
 from src.commands import (
-    Command, build_payload, confirm_message, describe_commands, execute, field_specs, format_validation_error,
+    Command, build_payload, confirm_message, describe_commands_compact, execute, field_specs, format_validation_error,
     get_command, to_jsonable,
 )
 from src.github_auth import get_token, start_device_flow
@@ -32,6 +32,8 @@ MAX_RETRIES = 3
 RETRY_DELAY = 2.0
 MAX_STEPS = 12
 MEMORY_TURNS = 6
+# Groq's free tier counts prompt + max_tokens against 8,000 tokens per minute
+PLAN_MAX_TOKENS = 2000
 # Text longer than this (or any multiline field) is shown before it is written
 PREVIEW_MIN_CHARS = 200
 REFERENCE = re.compile(r"\{\{\s*step(\d+)(?:\.([\w.\-]+))?\s*\}\}")
@@ -199,7 +201,7 @@ class GroqAgent:
             "Steps run in order. A later step can use an earlier result with {{stepN.field}}, e.g. "
             "{{step1.repo.name}}, {{step2.number}} or {{step1.html_url}} (N counts from 1). "
             "Use only these tools and arguments:\n"
-            f"{describe_commands()}\n\n"
+            f"{describe_commands_compact()}\n\n"
             "Rules:\n"
             "- Leave out optional arguments the user did not mention.\n"
             "- owner defaults to the logged-in user: leave it out unless the user names another owner.\n"
@@ -226,7 +228,7 @@ class GroqAgent:
 
     async def _llm_plan(self, user_prompt: str) -> Dict[str, Any]:
         """Ask Groq for a JSON plan."""
-        raw = await asyncio.to_thread(llm.chat, self.system_prompt(self._session_text()), user_prompt, 3000, 0.0)
+        raw = await asyncio.to_thread(llm.chat, self.system_prompt(self._session_text()), user_prompt, PLAN_MAX_TOKENS, 0.0)
         return parse_plan(raw)
 
     async def _ui(self, method: str, *args: Any) -> Any:
@@ -471,8 +473,8 @@ class GroqAgent:
         """Plan → review → run → report, for one request."""
         try:
             plan = await self.make_plan(user_prompt)
-        except RuntimeError as exc:
-            self.ui.say(f"❌ {exc}")
+        except Exception as exc:  # the LLM call failed (no key, rate limit, network) or gave no JSON
+            self.ui.say(f"❌ Could not plan the request: {exc}")
             return None
         if plan is None:
             return None
