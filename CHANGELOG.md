@@ -4,6 +4,10 @@ All notable changes to this project. Versions follow [semantic versioning](https
 
 ## Unreleased
 
+### Added
+- `docs/DEMO.md`: a 9-minute class demo in 8 scenes with presenters, exact commands, GUI alternatives, expected
+  results, a backup plan and cleanup, rehearsed once on real GitHub (timings in the file); demo files in `docs/demo/`.
+
 ### Fixed
 - Uploading a large release asset (such as the 50 MB `.exe`) failed after 30 s with an empty error: GitHub answers
   only after storing the whole file. Uploads now wait up to 10 minutes.
@@ -171,6 +175,8 @@ Choices made where the specification left room, so they can be revisited:
 - **v1.0.0 assets** were built from e3ac52a (the tagged commit) and scanned for `.env` files and the real token and
   key values before upload. The upload-timeout fix above came after the tag, so it is not in the 1.0.0 assets; it
   only matters for uploading very large release assets.
+- **Demo rehearsal** used the CLI commands of each scene on real GitHub with one `gae-test-demo-app` repository,
+  deleted afterwards. The GUI alternatives in DEMO.md were not clicked through in the rehearsal.
 - **Re-runs during the evaluation:** 3 baseline runs were repeated after a bug in the evaluation's repository guard
   (it read a branch or label `name` as a repository name), and 1 agent run after adding the missing
   `GET /releases/{id}` to the fake. `readme-02` was reworded after a smoke run, before the full run.
