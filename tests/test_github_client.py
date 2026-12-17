@@ -1,8 +1,10 @@
-import asyncio
-import os
+import time
 from unittest.mock import AsyncMock, patch
+
+import httpx
 import pytest
-from src.github_client import GitHubClient, RepoInfo
+
+from src.github_client import GitHubAPIError, GitHubClient, RepoInfo
 
 @pytest.fixture
 def mock_client():
@@ -65,13 +67,6 @@ async def test_delete_repo_requires_confirm(mock_client):
 # ---------------------------------------------------------------------------
 # Transport-level behaviour: errors, retries, rate limits, pagination
 # ---------------------------------------------------------------------------
-import time
-
-import httpx
-
-from src.github_client import GitHubAPIError
-
-
 def make_client(handler):
     client = GitHubClient(token="t", transport=httpx.MockTransport(handler))
     client.sleeps = []

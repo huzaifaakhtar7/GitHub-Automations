@@ -2,7 +2,23 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased – real-GitHub testing and evaluation
+## 1.0.0 – 2026-12-18
+
+First complete release: all phases (command registry and GUI/CLI front ends, repositories and README generation,
+issues and pull requests, releases and Actions, bulk operations and scheduled jobs, the multi-step agent),
+tested against real GitHub and evaluated against a one-shot baseline.
+
+### Added
+- **Windows executables:** `GitHubAutomation.exe` (the GUI, no console window) and `github-automation-cli.exe`
+  (the command line; without arguments it lists the commands), built with PyInstaller by
+  `scripts/build_exe.ps1`. They read `.env` from their own folder and write `logs/`, `reports/` and
+  `jobs.json` there; the hourly scheduler task started from an `.exe` runs that `.exe` (`src/paths.py`).
+- README: screenshots, "How it works", evaluation results, download section, CI and Python badges.
+- CI also runs `ruff check .` (rules pinned in `pyproject.toml`).
+
+### Changed
+- Lint: unused imports removed, ambiguous one-letter names renamed, imports at the top of the module.
+- No license is claimed in `pyproject.toml` or the README.
 
 ### Evaluation (see docs/EVALUATION.md)
 - `eval/`: 30 tasks in 10 groups (`tasks.yaml`, 5 with a risky part), a harness that runs each task on a fresh
@@ -24,7 +40,7 @@ All notable changes to this project. Versions follow [semantic versioning](https
   table columns fit their values.
 - Actions log tails no longer contain the byte-order mark and terminal colour codes.
 
-### Added
+### Added during real-GitHub testing
 - `python-ci`, `node-ci` and `lint` templates can be started with `trigger_workflow` (`workflow_dispatch`).
 - docs/TEST_REPORT.md and GUI screenshots in docs/screenshots/.
 
@@ -50,7 +66,7 @@ All notable changes to this project. Versions follow [semantic versioning](https
 - **Dry run:** `--dry-run` for `python main.py` and `python -m src.cli`, and a GUI checkbox. Writes describe what
   they would do (files say whether they would be created or updated), and bulk commands run their per-repository
   preview.
-- Docs: rewritten README, `CONTRIBUTING.md`, `LICENSE` (MIT), `TESTING.md` (manual checklist against real GitHub).
+- Docs: rewritten README, `CONTRIBUTING.md`, `TESTING.md` (manual checklist against real GitHub).
 - CI: `.github/workflows/tests.yml` runs pytest on Python 3.9 and 3.12 for pushes and pull requests.
 
 ### Changed
@@ -137,6 +153,11 @@ Choices made where the specification left room, so they can be revisited:
   follow-up questions are not answered (except a task's dummy secret), so a question counts as a failure.
 - **Risky actions** include making a repository public, even though the registry does not mark `update_repo`
   destructive; that is how the evaluation found the gap.
+- **Lint rules:** `ruff check` with pyflakes and pycodestyle errors (`E4`, `E7`, `E9`, `F`) – the rules the
+  project's own `lint` workflow template ran before ruff widened its default set – plus flake8's syntax checks.
+  Newer ruff defaults would rewrite about 900 type annotations; that churn was left out of 1.0.0.
+- **Executables** are one-file builds (about 50 MB each, because Python, Tk and the dependencies are inside) and
+  are not code-signed, so Windows SmartScreen may warn.
 - **Re-runs during the evaluation:** 3 baseline runs were repeated after a bug in the evaluation's repository guard
   (it read a branch or label `name` as a repository name), and 1 agent run after adding the missing
   `GET /releases/{id}` to the fake. `readme-02` was reworded after a smoke run, before the full run.

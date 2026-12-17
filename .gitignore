@@ -18,3 +18,5 @@ build/
 dist/
 .venv/
 venv/
+*.spec
+deliverables/

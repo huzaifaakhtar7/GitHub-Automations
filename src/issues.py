@@ -103,7 +103,7 @@ def _issue(data: Dict[str, Any]) -> IssueInfo:
         number=data["number"],
         title=data.get("title", ""),
         state=data.get("state", "open"),
-        labels=[l["name"] if isinstance(l, dict) else l for l in data.get("labels", [])],
+        labels=[lab["name"] if isinstance(lab, dict) else lab for lab in data.get("labels", [])],
         assignees=[a["login"] for a in data.get("assignees") or []],
         milestone=(data.get("milestone") or {}).get("title"),
         comments=data.get("comments", 0),
@@ -326,7 +326,7 @@ class IssuesMixin(ServerBase):
 
     # Labels ---------------------------------------------------------------
     async def list_labels(self, payload: RepoIdentifier) -> List[LabelInfo]:
-        return [LabelInfo(**l) for l in await self.client.paginate(f"{self._repo_url(payload)}/labels")]
+        return [LabelInfo(**lab) for lab in await self.client.paginate(f"{self._repo_url(payload)}/labels")]
 
     async def create_label(self, payload: LabelInput) -> LabelInfo:
         body = drop_none({"name": payload.name, "color": payload.color, "description": payload.description})
@@ -346,7 +346,7 @@ class IssuesMixin(ServerBase):
 
     async def _label_plan(self, owner: str, repo: str, preset: str) -> Tuple[List[LabelInput], List[UpdateLabelInput], List[str]]:
         """(labels to create, labels to update, names already right) for a preset."""
-        existing = {l.name.lower(): l for l in await self.list_labels(RepoIdentifier(owner=owner, repo=repo))}
+        existing = {lab.name.lower(): lab for lab in await self.list_labels(RepoIdentifier(owner=owner, repo=repo))}
         create, update, unchanged = [], [], []
         for name, (color, description) in LABEL_PRESETS[preset].items():
             current = existing.get(name.lower())
@@ -372,8 +372,8 @@ class IssuesMixin(ServerBase):
         create, update, unchanged = await self._label_plan(payload.owner, payload.repo, payload.preset)
         await self._apply_label_plan(payload.owner, payload.repo, create, update)
         by_lower = {n.lower(): n for n in LABEL_PRESETS[payload.preset]}
-        return LabelSetResult(preset=payload.preset, created=[l.name for l in create],
-                              updated=[by_lower[l.name.lower()] for l in update], unchanged=unchanged)
+        return LabelSetResult(preset=payload.preset, created=[lab.name for lab in create],
+                              updated=[by_lower[lab.name.lower()] for lab in update], unchanged=unchanged)
 
     # Milestones -----------------------------------------------------------
     async def list_milestones(self, payload: ListMilestonesInput) -> List[MilestoneInfo]:
@@ -400,7 +400,7 @@ class IssuesMixin(ServerBase):
     async def draft_issue(self, payload: DraftIssueInput) -> IssueDraft:
         """Turn a rough description into a title, structured body and label suggestions (nothing is created)."""
         try:
-            repo_labels = [l.name for l in await self.list_labels(payload)]
+            repo_labels = [lab.name for lab in await self.list_labels(payload)]
         except GitHubAPIError:
             repo_labels = []
         allowed = sorted(set(repo_labels) | set(LABEL_PRESETS["standard"]), key=str.lower)
@@ -410,7 +410,7 @@ class IssuesMixin(ServerBase):
         if not isinstance(data, dict) or not data.get("title"):
             raise RuntimeError("The AI did not return an issue title – try a more detailed description")
         by_lower = {name.lower(): name for name in allowed}
-        labels = [by_lower[str(l).lower()] for l in data.get("labels") or [] if str(l).lower() in by_lower]
+        labels = [by_lower[str(lab).lower()] for lab in data.get("labels") or [] if str(lab).lower() in by_lower]
         return IssueDraft(owner=payload.owner, repo=payload.repo, kind=str(data.get("kind") or "other"),
                           title=str(data["title"]).strip()[:256], body=str(data.get("body") or "").strip(),
                           labels=list(dict.fromkeys(labels)))

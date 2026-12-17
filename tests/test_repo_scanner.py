@@ -1,9 +1,8 @@
-import asyncio
 from typing import Optional
-from unittest.mock import AsyncMock, patch
+from unittest.mock import patch
 import pytest
 import pytest_asyncio
-from src.repo_scanner import RepoScanner, FolderInfo, CODE_EXTENSIONS, NOISE_DIRS
+from src.repo_scanner import RepoScanner
 
 # Sample tree data mimicking GitHub API response for a repo
 SAMPLE_TREE = [

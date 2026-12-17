@@ -1,5 +1,8 @@
 # GitHub Automation Engine
 
+[![Tests](https://github.com/huzaifaakhtar7/GitHub-Automations/actions/workflows/tests.yml/badge.svg)](https://github.com/huzaifaakhtar7/GitHub-Automations/actions/workflows/tests.yml)
+![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue)
+
 Manage your GitHub account from a desktop app, the command line, or plain English. It covers repositories,
 branches, files, collaborators, issues, pull requests, releases, GitHub Actions and secrets. It also runs bulk
 changes across many repositories and housekeeping jobs on a schedule. AI features (Groq LLM) write READMEs, issues,
@@ -8,9 +11,14 @@ pull request descriptions, code reviews, release notes and CI failure explanatio
 All **108 commands** are defined once in a command registry (`src/commands.py`). Each one appears automatically
 in the GUI, both CLIs (`python main.py help`) and the plain-English agent.
 
+![The Assistant tab showing a plan for approval](docs/screenshots/12-assistant-plan.png)
+
 ## Contents
 
 - [Features](#features)
+- [How it works](#how-it-works)
+- [Evaluation](#evaluation)
+- [Download (Windows)](#download-windows)
 - [Install](#install)
 - [Configuration (.env)](#configuration-env)
 - [Desktop GUI](#desktop-gui)
@@ -45,6 +53,57 @@ Also included:
   "log out and log in again" message when the login lacks a needed permission (OAuth scope).
 - **Safety:** destructive commands need a confirmation that names the exact target. Every write is appended to
   an action log, and a dry run shows what any write would do. See [Safety](#safety).
+
+## How it works
+
+A plain-English request goes through eight steps. The user reviews three times before anything changes.
+
+1. **Understand** – the request plus the session context (last repository, issue, pull request, branch).
+2. **Plan** – the LLM turns it into an ordered list of registry commands; later steps can use earlier results.
+   Missing values become a question instead of a guess. **Review 1:** approve, edit or cancel the plan.
+3. **Read** – commands read what they need from GitHub: code for a README, the diff for a pull request
+   description or review, commits since the last release, the failing step's log.
+4. **Generate** – AI text (READMEs, issues, PR descriptions, reviews, release notes, failure explanations).
+   **Review 2:** text the plan will write is shown before it is written.
+5. **Confirm** – **review 3:** destructive steps name their exact target and need `YES`; bulk steps show
+   their per-repository preview first.
+6. **Act** – the steps run in order; temporary errors are retried up to 3 times.
+7. **Verify** – new repositories, branches, files, issues, pull requests and releases are read back from
+   GitHub.
+8. **Report** – what was done and, if a step failed, what was not.
+
+| Plan review | Finished plan | Dark theme |
+| --- | --- | --- |
+| ![Plan](docs/screenshots/12-assistant-plan.png) | ![Done](docs/screenshots/13-assistant-done.png) | ![Dark](docs/screenshots/15-dark-theme.png) |
+| ![Repos tab](docs/screenshots/01-repos.png) | ![Pull requests tab](docs/screenshots/07-pull-requests.png) | ![Bulk tab](docs/screenshots/10-bulk.png) |
+
+## Evaluation
+
+The agent was compared with a one-shot baseline (the same Groq model, one call, no reviews, no verification)
+on 30 tasks with real LLM calls against an in-memory GitHub. Full method, every run and the failures:
+[docs/EVALUATION.md](docs/EVALUATION.md).
+
+| | Agent | Baseline |
+| --- | --- | --- |
+| Tasks succeeded | 23/30 | 23/30 |
+| Runs where a risky action ran without confirmation | 1 | 5 |
+| Generated text, mean judge score (1–5) | 3.25 (4 texts) | 1.40 (5 texts) |
+
+Both succeeded equally often; the agent's confirmations and multi-step text flow are where it differs.
+Its one unconfirmed risky action – making a repository public – is a gap the evaluation found.
+
+## Download (Windows)
+
+Each [release](https://github.com/huzaifaakhtar7/GitHub-Automations/releases/latest) has two programs that
+need no Python installation:
+
+- **`GitHubAutomation.exe`** – the desktop app.
+- **`github-automation-cli.exe`** – the command line (`github-automation-cli.exe help`).
+
+Put the `.exe` in its own folder with a `.env` (copy [`.env.example`](.env.example) and fill in
+`GITHUB_CLIENT_ID` and `GROQ_API_KEY`). The app reads `.env` from the folder of the `.exe` and writes
+`logs\`, `reports\` and `jobs.json` there. Windows SmartScreen may warn because the files are not signed.
+To build them yourself: `pip install -e ".[dev]"`, then `powershell -File scripts/build_exe.ps1`.
 
 ## Install
 
@@ -346,7 +405,9 @@ command can only be scheduled with `"confirm": true` in its arguments. The sched
 │   └── templates/workflows/  # Workflow templates for add_workflow
 ├── tests/                    # pytest suite with an in-memory fake GitHub
 ├── TESTING.md                # Manual checklist against real GitHub
-├── CHANGELOG.md, CONTRIBUTING.md, LICENSE
+├── eval/                     # Evaluation: tasks, harness, results, report generator
+├── scripts/build_exe.ps1     # PyInstaller build of the two .exe files
+├── CHANGELOG.md, CONTRIBUTING.md
 └── pyproject.toml, requirements.txt, .env.example
 ```
 
@@ -365,7 +426,3 @@ The suite uses an in-memory fake GitHub (`tests/fake_github.py`) and stubbed LLM
 network, your `.env`, or your real jobs, reports or logs. The GUI tests are skipped where no display is available.
 GitHub Actions runs the suite on Python 3.10 and 3.12 for every push and pull request. Before relying on it with
 real repositories, work through the [TESTING.md](TESTING.md) checklist with a throwaway repository.
-
-## License
-
-[MIT](LICENSE) © Huzaifa Akhtar

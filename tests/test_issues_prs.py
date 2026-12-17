@@ -98,7 +98,7 @@ async def test_labels_crud(github, mcp, app):
         build_payload(get_command("create_label"), {"owner": "me", "repo": "app", "name": "x", "color": "red"})
     label = await call(mcp, "update_label", owner="me", repo="app", name="needs info", new_name="needs: info")
     assert label.name == "needs: info"
-    assert [l.name for l in await call(mcp, "list_labels", owner="me", repo="app")] == ["needs: info"]
+    assert [lab.name for lab in await call(mcp, "list_labels", owner="me", repo="app")] == ["needs: info"]
     await call(mcp, "delete_label", owner="me", repo="app", name="needs: info", confirm=True)
     assert app.labels == {}
 

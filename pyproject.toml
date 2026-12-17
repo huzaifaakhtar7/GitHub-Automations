@@ -4,15 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "github-automation-engine"
-version = "0.6.0"
+version = "1.0.0"
 description = "Automate GitHub from a desktop GUI, the command line or plain-English commands"
 readme = "README.md"
 requires-python = ">=3.10"
 authors = [{name = "huzaifaakhtar7"}]
-license = {text = "MIT"}
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
 dependencies = [
@@ -29,6 +27,8 @@ dev = [
     "pytest-asyncio>=0.21",
     "pyyaml>=6",
     "matplotlib>=3.7",
+    "ruff>=0.5",
+    "pyinstaller>=6",
 ]
 
 [project.scripts]
@@ -48,3 +48,11 @@ src = ["templates/workflows/*.yml"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+extend-exclude = ["build", "dist"]
+
+[tool.ruff.lint]
+# pyflakes and pycodestyle errors (ruff's classic default set)
+select = ["E4", "E7", "E9", "F"]

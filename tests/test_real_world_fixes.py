@@ -57,3 +57,18 @@ def test_log_tails_drop_bom_and_colour_codes():
 
     log = "\ufeff2026-12-15T11:26:49.4874991Z ##[group]Run ruff check .\n\x1b[36;1mruff check .\x1b[0m\nFound 1 error."
     assert _tail(log).splitlines() == ["##[group]Run ruff check .", "ruff check .", "Found 1 error."]
+
+
+def test_frozen_exe_keeps_its_files_next_to_itself(monkeypatch, tmp_path):
+    import sys
+
+    from src import paths
+
+    exe = tmp_path / "GitHubAutomation.exe"
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", str(exe))
+    assert paths.app_dir() == tmp_path
+    assert paths.scheduler_command() == f'"{exe}" scheduler'
+    monkeypatch.setattr(sys, "frozen", False)
+    assert (paths.app_dir() / "src" / "paths.py").exists()
+    assert paths.scheduler_command().endswith('main.py" scheduler')

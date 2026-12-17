@@ -534,8 +534,8 @@ class FakeGitHub:
                 if state != "all":
                     items = [i for i in items if i["state"] == state]
                 if query.get("labels"):
-                    wanted = {l.lower() for l in query["labels"].split(",")}
-                    items = [i for i in items if wanted <= {l["name"].lower() for l in i["labels"]}]
+                    wanted = {lab.lower() for lab in query["labels"].split(",")}
+                    items = [i for i in items if wanted <= {lab["name"].lower() for lab in i["labels"]}]
                 if query.get("assignee"):
                     items = [i for i in items if query["assignee"] in [a["login"] for a in i["assignees"]]]
                 return items
@@ -567,7 +567,7 @@ class FakeGitHub:
                     issue["assignees"] = [{"login": a} for a in body["assignees"]]
                 return issue
         if tail[1] == "labels" and method == "POST":
-            names = {l["name"].lower() for l in issue["labels"]}
+            names = {lab["name"].lower() for lab in issue["labels"]}
             issue["labels"] += [self._label(repo, n) for n in body["labels"] if n.lower() not in names]
             return issue["labels"]
         if tail[1] == "comments":
@@ -609,7 +609,7 @@ class FakeGitHub:
         if method == "DELETE":
             del repo.labels[key]
             for issue in repo.issues.values():
-                issue["labels"] = [l for l in issue["labels"] if l["name"].lower() != key]
+                issue["labels"] = [lab for lab in issue["labels"] if lab["name"].lower() != key]
             return {}
         raise GitHubAPIError(404, f"Not Found: {method} labels/{tail[0]}")
 
@@ -715,8 +715,8 @@ class FakeGitHub:
             if not isinstance(before, bytes) and not isinstance(after, bytes):
                 lines = list(difflib.unified_diff((before or "").splitlines(), (after or "").splitlines(), lineterm="", n=3))[2:]
                 entry["patch"] = "\n".join(lines)
-                entry["additions"] = sum(1 for l in lines if l.startswith("+"))
-                entry["deletions"] = sum(1 for l in lines if l.startswith("-"))
+                entry["additions"] = sum(1 for line in lines if line.startswith("+"))
+                entry["deletions"] = sum(1 for line in lines if line.startswith("-"))
             files.append(entry)
         return files
 

@@ -249,7 +249,7 @@ async def test_close_stale_issues(github, mcp):
     preview = await call(mcp, "close_stale_issues", repos="app", days=60, grace_days=7)
     assert preview.results[0].detail == "label #1, close #2" and github.writes() == []
     await call(mcp, "close_stale_issues", repos="app", days=60, grace_days=7, comment="Closing soon", dry_run=False, confirm=True)
-    assert [l["name"] for l in app.issues[1]["labels"]] == ["stale"] and app.comments[1][0]["body"] == "Closing soon"
+    assert [lab["name"] for lab in app.issues[1]["labels"]] == ["stale"] and app.comments[1][0]["body"] == "Closing soon"
     assert app.issues[1]["state"] == "open" and app.issues[2]["state"] == "closed"
     assert app.issues[3]["state"] == app.issues[4]["state"] == app.issues[5]["state"] == "open"
 

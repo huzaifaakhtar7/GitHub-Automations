@@ -11,14 +11,14 @@ import logging
 import re
 import subprocess
 import sys
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, Field, field_validator
 
 from src.common import JsonDict, NoInput, ServerBase
+from src.paths import APP_DIR, scheduler_command
 
-PROJECT_ROOT = Path(__file__).parents[1]
+PROJECT_ROOT = APP_DIR
 JOBS_PATH = PROJECT_ROOT / "jobs.json"
 SCHEDULER_LOG = PROJECT_ROOT / "logs" / "scheduler.log"
 TASK_NAME = "GitHubAutomationScheduler"
@@ -273,7 +273,7 @@ class SchedulerMixin(ServerBase):
             args = [schtasks, "/Delete", "/TN", TASK_NAME, "/F"]
         else:
             # pythonw would hide the console window, but python keeps errors visible in the task history
-            action = f'"{sys.executable}" "{PROJECT_ROOT / "main.py"}" scheduler'
+            action = scheduler_command()
             args = [schtasks, "/Create", "/SC", "HOURLY", "/TN", TASK_NAME, "/TR", action, "/F"]
         done = subprocess.run(args, capture_output=True, text=True)
         if done.returncode != 0:

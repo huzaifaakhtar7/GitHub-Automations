@@ -1,6 +1,5 @@
 from unittest.mock import patch
 
-import pytest
 
 from src.mcp_server import CreateRepoInput, MCPServer
 from src.readme_generator import (

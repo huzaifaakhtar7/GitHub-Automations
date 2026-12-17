@@ -125,7 +125,7 @@ async def test_create_repo_unknown_template_fails_before_creating(github, mcp):
 async def test_template_lists(github, mcp):
     assert await call(mcp, "list_gitignore_templates") == ["Node", "Python"]
     licenses = await call(mcp, "list_licenses")
-    assert [l.key for l in licenses] == ["mit", "apache-2.0"]
+    assert [item.key for item in licenses] == ["mit", "apache-2.0"]
 
 
 async def test_fork_repo(github, mcp):

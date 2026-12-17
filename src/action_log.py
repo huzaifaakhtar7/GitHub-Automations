@@ -4,12 +4,12 @@ Long text (file content, issue bodies, prompts) is not logged, only its length.
 """
 import datetime
 import json
-from pathlib import Path
 from typing import Any, Dict, Optional
 
 from pydantic import BaseModel
+from src.paths import APP_DIR
 
-LOG_PATH = Path(__file__).parents[1] / "logs" / "actions.jsonl"
+LOG_PATH = APP_DIR / "logs" / "actions.jsonl"
 # Fields that identify what a command acted on, in display order
 TARGET_FIELDS = ("owner", "repo", "name", "number", "branch", "path", "tag", "run_id", "username", "new_owner",
                  "template", "file", "preset", "repos", "all_repos", "match_name", "match_topic", "match_visibility",

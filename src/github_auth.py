@@ -2,9 +2,9 @@ import os
 import time
 import shutil
 import webbrowser
-from pathlib import Path
 import httpx
 from typing import Optional
+from src.paths import APP_DIR
 
 # ----------------------------------------------------------------------
 # GitHub OAuth Device Flow helper
@@ -16,8 +16,8 @@ from typing import Optional
 # workflow: writing files under .github/workflows
 OAUTH_SCOPES = "repo delete_repo workflow"
 
-# .env file path (project root)
-ENV_PATH = Path(__file__).parents[1] / ".env"
+# .env next to the project (or next to the .exe)
+ENV_PATH = APP_DIR / ".env"
 
 # Usual Chrome install locations on Windows
 CHROME_PATHS = [

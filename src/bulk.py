@@ -8,7 +8,6 @@ import csv
 import datetime
 import fnmatch
 import io
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Dict, List, Literal, Optional, Tuple
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -16,8 +15,9 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from src.common import ServerBase, StrList, _text, drop_none
 from src.github_client import GitHubAPIError
 from src.readme_generator import GenerateReadmeInput, ReadmeGenerator, is_placeholder_readme
+from src.paths import APP_DIR
 
-PROJECT_ROOT = Path(__file__).parents[1]
+PROJECT_ROOT = APP_DIR
 REPORTS_DIR = PROJECT_ROOT / "reports"
 CODE_OF_CONDUCT_CONTACT = "the repository owner (open an issue or contact them on GitHub)"
 
@@ -560,7 +560,7 @@ class BulkMixin(ServerBase):
             to_label, to_close = [], []
             for issue in issues:
                 updated = _parse_time(issue.get("updated_at")) or now
-                labelled = payload.label.lower() in [l["name"].lower() for l in issue.get("labels") or []]
+                labelled = payload.label.lower() in [lab["name"].lower() for lab in issue.get("labels") or []]
                 if labelled and updated <= close_before:
                     to_close.append(issue)
                 elif not labelled and updated <= stale_before:

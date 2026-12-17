@@ -13,7 +13,6 @@ import sys
 import threading
 import tkinter as tk
 import webbrowser
-from pathlib import Path
 from tkinter import filedialog, messagebox, scrolledtext, simpledialog, ttk
 from tkinter import font as tkfont
 from typing import Any, Dict, List, Optional
@@ -30,9 +29,10 @@ from src.github_auth import (
 )
 from src.github_client import GitHubAPIError
 from src.mcp_server import ListReposInput, MCPServer, NoInput
+from src.paths import APP_DIR
 
 # Every run is logged to logs/gui.log so failures can be diagnosed afterwards.
-LOG_PATH = Path(__file__).parents[1] / "logs" / "gui.log"
+LOG_PATH = APP_DIR / "logs" / "gui.log"
 log = logging.getLogger("github_automation.gui")
 
 # Model fields holding an LLM prompt – their forms also get a Groq key field.

@@ -90,7 +90,7 @@ def _release(data: Dict[str, Any]) -> ReleaseInfo:
 # ---------------------------------------------------------------------------
 def classify(title: str, labels: Optional[List[str]] = None) -> str:
     """Section for one change, from its conventional-commit prefix or its labels."""
-    labels = [l.lower() for l in labels or []]
+    labels = [lab.lower() for lab in labels or []]
     text = title.strip()
     prefix = re.match(r"^(\w+)(\([^)]*\))?(!)?:", text)
     kind = prefix.group(1).lower() if prefix else ""
@@ -328,7 +328,7 @@ class ReleasesMixin(ServerBase):
         sections: Dict[str, List[str]] = {name: [] for name in SECTIONS}
         pr_titles = set()
         for pr in merged:
-            labels = [l["name"] if isinstance(l, dict) else l for l in pr.get("labels") or []]
+            labels = [lab["name"] if isinstance(lab, dict) else lab for lab in pr.get("labels") or []]
             sections[classify(pr["title"], labels)].append(f"{pr['title']} (#{pr['number']})")
             pr_titles.add(pr["title"].strip().lower())
         merge_shas = {p["merge_commit_sha"] for p in merged}
