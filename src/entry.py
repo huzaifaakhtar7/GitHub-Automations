@@ -2,7 +2,7 @@ import asyncio
 import sys
 
 from src.agent import GroqAgent
-from src.console import utf8_output
+from src.console import describe_error, utf8_output
 
 HELP = """
 Plain-English GitHub automation
@@ -47,7 +47,7 @@ def main():
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as exc:
-        print(f"❌ Error: {exc}")
+        print(f"❌ Error: {describe_error(exc)}")
         sys.exit(1)
 
 

@@ -6,7 +6,7 @@ from typing import List, Optional
 from pydantic import ValidationError
 
 from src.commands import COMMANDS, build_payload, confirm_message, field_specs, format_validation_error, get_command
-from src.console import utf8_output
+from src.console import describe_error, utf8_output
 from src.run import run_and_print, server_for
 
 
@@ -74,7 +74,7 @@ def main() -> None:
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as exc:
-        print(f"❌ Error: {exc}")
+        print(f"❌ Error: {describe_error(exc)}")
         sys.exit(1)
 
 if __name__ == "__main__":

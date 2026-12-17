@@ -2,6 +2,13 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
+## Unreleased
+
+### Fixed
+- Uploading a large release asset (such as the 50 MB `.exe`) failed after 30 s with an empty error: GitHub answers
+  only after storing the whole file. Uploads now wait up to 10 minutes.
+- Errors without a message (network timeouts) are shown by name instead of an empty `❌ Error:`.
+
 ## 1.0.0 – 2026-12-18
 
 First complete release: all phases (command registry and GUI/CLI front ends, repositories and README generation,
@@ -158,6 +165,12 @@ Choices made where the specification left room, so they can be revisited:
   Newer ruff defaults would rewrite about 900 type annotations; that churn was left out of 1.0.0.
 - **Executables** are one-file builds (about 50 MB each, because Python, Tk and the dependencies are inside) and
   are not code-signed, so Windows SmartScreen may warn.
+- **Release notes for 1.0.0** were drafted with `draft_changelog` and then edited: it suggested `v0.1.0` (no earlier
+  tag), listed the invalid first evaluation commit as results and mixed housekeeping commits into the notes.
+  "Fixed after testing against real GitHub" lists the 7 bugs and 1 improvement of docs/TEST_REPORT.md.
+- **v1.0.0 assets** were built from e3ac52a (the tagged commit) and scanned for `.env` files and the real token and
+  key values before upload. The upload-timeout fix above came after the tag, so it is not in the 1.0.0 assets; it
+  only matters for uploading very large release assets.
 - **Re-runs during the evaluation:** 3 baseline runs were repeated after a bug in the evaluation's repository guard
   (it read a branch or label `name` as a repository name), and 1 agent run after adding the missing
   `GET /releases/{id}` to the fake. `readme-02` was reworded after a smoke run, before the full run.

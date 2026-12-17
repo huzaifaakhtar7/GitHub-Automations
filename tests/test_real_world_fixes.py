@@ -72,3 +72,30 @@ def test_frozen_exe_keeps_its_files_next_to_itself(monkeypatch, tmp_path):
     monkeypatch.setattr(sys, "frozen", False)
     assert (paths.app_dir() / "src" / "paths.py").exists()
     assert paths.scheduler_command().endswith('main.py" scheduler')
+
+
+def test_errors_without_a_message_are_named():
+    import httpx
+
+    from src.console import describe_error
+
+    assert describe_error(httpx.ReadTimeout("")) == "GitHub did not answer in time (ReadTimeout)"
+    assert describe_error(ValueError("bad tag")) == "bad tag"
+    assert describe_error(KeyError()) == "KeyError"
+
+
+async def test_release_asset_upload_gets_a_long_timeout(monkeypatch):
+    from src.github_client import UPLOAD_TIMEOUT, GitHubClient
+
+    seen = {}
+
+    async def send(self, method, url, **kwargs):
+        seen.update(kwargs)
+        import httpx
+        return httpx.Response(201, json={"name": "app.exe"})
+
+    monkeypatch.setattr(GitHubClient, "_send", send)
+    client = GitHubClient(token="t")
+    assert (await client.upload("https://uploads.github.com/x?name=app.exe", b"data", "application/octet-stream"))["name"] == "app.exe"
+    await client.close()
+    assert seen["timeout"] is UPLOAD_TIMEOUT and UPLOAD_TIMEOUT.read >= 600

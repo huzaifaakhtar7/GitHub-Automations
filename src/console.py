@@ -1,6 +1,15 @@
 import sys
 
 
+def describe_error(exc: BaseException) -> str:
+    """An error for the user; some exceptions (e.g. network timeouts) have an empty message."""
+    message = str(exc).strip()
+    name = type(exc).__name__
+    if "Timeout" in name:
+        return f"GitHub did not answer in time ({name}){': ' + message if message else ''}"
+    return message or name
+
+
 def utf8_output() -> None:
     """Write UTF-8 to stdout/stderr even when they are redirected.
 

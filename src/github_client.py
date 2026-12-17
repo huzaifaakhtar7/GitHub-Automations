@@ -20,6 +20,8 @@ MAX_RATE_LIMIT_WAIT = 60
 # Only methods that are safe to repeat are retried after a 5xx / network error;
 # a POST may already have been applied (e.g. the repo was created).
 IDEMPOTENT_METHODS = {"GET", "HEAD", "PUT", "PATCH", "DELETE"}
+# Release assets can be tens of MB; GitHub answers only after it has stored the whole file
+UPLOAD_TIMEOUT = httpx.Timeout(30.0, read=600.0, write=600.0)
 
 
 class GitHubAPIError(RuntimeError):
@@ -286,7 +288,8 @@ class GitHubClient:
 
     async def upload(self, url: str, data: bytes, content_type: str) -> Any:
         """POST raw bytes to an absolute URL (release assets go to uploads.github.com)."""
-        return _json(await self._send("POST", url, content=data, headers={"Content-Type": content_type}))
+        return _json(await self._send("POST", url, content=data, headers={"Content-Type": content_type},
+                                      timeout=UPLOAD_TIMEOUT))
 
     async def request(self, method: str, url: str, **kwargs) -> Any:
         return _json(await self._send(method, url, **kwargs))

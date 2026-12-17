@@ -9,7 +9,7 @@ from src.commands import (
     COMMANDS, GROUPS, Command, build_payload, commands_in, confirm_message, execute, field_specs,
     follow_up_for, format_validation_error, get_command, to_jsonable,
 )
-from src.console import utf8_output
+from src.console import describe_error, utf8_output
 from src.mcp_server import MCPServer
 from src.github_auth import get_token, start_device_flow
 
@@ -240,7 +240,7 @@ def main() -> None:
     except KeyboardInterrupt:
         sys.exit(0)
     except Exception as exc:
-        print(f"❌ Error: {exc}")
+        print(f"❌ Error: {describe_error(exc)}")
         sys.exit(1)
 
 if __name__ == "__main__":

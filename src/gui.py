@@ -29,6 +29,7 @@ from src.github_auth import (
 )
 from src.github_client import GitHubAPIError
 from src.mcp_server import ListReposInput, MCPServer, NoInput
+from src.console import describe_error
 from src.paths import APP_DIR
 
 # Every run is logged to logs/gui.log so failures can be diagnosed afterwards.
@@ -465,7 +466,7 @@ class GitHubAutomationApp(tk.Tk):
             try:
                 func(*args)
             except Exception as exc:
-                self._events.put(("error", str(exc)))
+                self._events.put(("error", describe_error(exc)))
         threading.Thread(target=worker, daemon=True).start()
 
     def _check_saved_token(self, token):
