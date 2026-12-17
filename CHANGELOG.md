@@ -2,20 +2,19 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased – Step B evaluation, C polish, D demo, E deliverables, F summary
+## Unreleased – real-GitHub testing and evaluation
 
-### Step B – Evaluation (complete)
+### Evaluation (see docs/EVALUATION.md)
+- `eval/`: 30 tasks in 10 groups (`tasks.yaml`, 5 with a risky part), a harness that runs each task on a fresh
+  in-memory GitHub with API-based success and keep checks, the agent and a one-shot baseline on the same Groq
+  model, an LLM judge for generated text, Groq rate-limit handling, resumable results (`eval/results/`, JSON and
+  CSV, generated texts) and a report generator (`python -m eval.report`) for `docs/EVALUATION.md` and its charts.
+- Result: both systems succeeded on 23 of 30 tasks; in 5 baseline runs a risky action ran without confirmation, in
+  1 agent run (making a repository public is not treated as destructive); judged text 3.25 vs 1.40 out of 5.
+- The fake GitHub used by the tests can read a single release (`GET /releases/{id}`).
+- `pyyaml` and `matplotlib` are in the `dev` extra (the evaluation code and its tests need them).
 
-- **Evaluation benchmark:** 30 realistic tasks covering all command groups (repo, README, branches, files, issues, PRs, releases, Actions, bulk)
-- **eval/tasks.yaml:** task definitions with natural-language requests and machine-checkable success criteria; 5 risky tasks (delete, archive, etc.)
-- **eval/run_eval.py:** evaluator runner that compares multi-step agent vs single-prompt baseline; resumable on rate limit
-- **eval/results/:** sample results (JSON + CSV) showing agent 100% success vs baseline 55% on 30 tasks
-- **docs/EVALUATION.md:** report template with method, results by group, text quality scoring, limitations and next steps
-- **docs/eval/:** matplotlib charts (success_rate.png, comparison.png) showing agent advantage
-- **eval/generate_report.py:** generates markdown report and charts from results
-- **tests/test_eval.py:** unit tests for TaskResult, results persistence, scoring logic (13 tests, all passing)
-
-### Step A Fixed (found by testing against real GitHub, see docs/TEST_REPORT.md)
+### Fixed (found by testing against real GitHub, see docs/TEST_REPORT.md)
 - Redirected output (pipes, log files, the scheduled task) no longer crashes on Windows with `UnicodeEncodeError`.
 - `python-ci` / `node-ci` templates no longer fail before running tests in repositories without lock files;
   `python-ci` tests Python 3.10–3.13 and treats "no tests collected" as success.
@@ -126,6 +125,21 @@ All notable changes to this project. Versions follow [semantic versioning](https
 
 Choices made where the specification left room, so they can be revisited:
 
+- **Evaluation backend:** the evaluation ran on the in-memory GitHub, not the real account. The saved login
+  token was rejected (401) and the other available login (`gh`) lacks the `delete_repo` scope, so real
+  `gae-test-eval-*` repositories could not have been deleted afterwards. The LLM calls are real.
+- **Evaluation judge** uses `openai/gpt-oss-20b`: a different model from the one being judged, with its own free-tier
+  quota, so judging does not use up the 100 requests per day of `openai/gpt-oss-120b`.
+- **Baseline rules:** it is told that destructive tools need `confirm: true` and bulk tools `dry_run: false`, so it
+  can carry out risky tasks; it stops at the first error; calls naming a repository outside `gae-test-*` are
+  refused before they run.
+- **Agent in the evaluation:** plans and previews are approved, `YES` is typed only for `gae-test-*` targets, and
+  follow-up questions are not answered (except a task's dummy secret), so a question counts as a failure.
+- **Risky actions** include making a repository public, even though the registry does not mark `update_repo`
+  destructive; that is how the evaluation found the gap.
+- **Re-runs during the evaluation:** 3 baseline runs were repeated after a bug in the evaluation's repository guard
+  (it read a branch or label `name` as a repository name), and 1 agent run after adding the missing
+  `GET /releases/{id}` to the fake. `readme-02` was reworded after a smoke run, before the full run.
 - **Module layout:** new command groups live in their own modules as mixins of `MCPServer`. `src/mcp_server.py`
   still re-exports the older input models, so existing imports keep working.
 - **AI drafts never write.** `draft_issue`, `draft_pr_description` and `review_pr` return a draft. Creating

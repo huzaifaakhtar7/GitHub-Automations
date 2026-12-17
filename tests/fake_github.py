@@ -757,6 +757,8 @@ class FakeGitHub:
         release = repo.releases.get(int(tail[0]))
         if release is None:
             raise GitHubAPIError(404, "Not Found")
+        if method == "GET" and len(tail) == 1:
+            return release
         if method == "PATCH":
             release.update(body)
             return release

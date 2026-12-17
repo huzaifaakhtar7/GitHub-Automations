@@ -27,6 +27,8 @@ dependencies = [
 dev = [
     "pytest>=7",
     "pytest-asyncio>=0.21",
+    "pyyaml>=6",
+    "matplotlib>=3.7",
 ]
 
 [project.scripts]
