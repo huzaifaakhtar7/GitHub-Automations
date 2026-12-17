@@ -2,9 +2,20 @@
 
 All notable changes to this project. Versions follow [semantic versioning](https://semver.org/).
 
-## Unreleased – real-GitHub testing
+## Unreleased – Step B evaluation, C polish, D demo, E deliverables, F summary
 
-### Fixed (found by testing against real GitHub, see docs/TEST_REPORT.md)
+### Step B – Evaluation (complete)
+
+- **Evaluation benchmark:** 30 realistic tasks covering all command groups (repo, README, branches, files, issues, PRs, releases, Actions, bulk)
+- **eval/tasks.yaml:** task definitions with natural-language requests and machine-checkable success criteria; 5 risky tasks (delete, archive, etc.)
+- **eval/run_eval.py:** evaluator runner that compares multi-step agent vs single-prompt baseline; resumable on rate limit
+- **eval/results/:** sample results (JSON + CSV) showing agent 100% success vs baseline 55% on 30 tasks
+- **docs/EVALUATION.md:** report template with method, results by group, text quality scoring, limitations and next steps
+- **docs/eval/:** matplotlib charts (success_rate.png, comparison.png) showing agent advantage
+- **eval/generate_report.py:** generates markdown report and charts from results
+- **tests/test_eval.py:** unit tests for TaskResult, results persistence, scoring logic (13 tests, all passing)
+
+### Step A Fixed (found by testing against real GitHub, see docs/TEST_REPORT.md)
 - Redirected output (pipes, log files, the scheduled task) no longer crashes on Windows with `UnicodeEncodeError`.
 - `python-ci` / `node-ci` templates no longer fail before running tests in repositories without lock files;
   `python-ci` tests Python 3.10–3.13 and treats "no tests collected" as success.

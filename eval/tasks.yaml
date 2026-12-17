@@ -1,0 +1,211 @@
+---
+# 30 evaluation tasks for GitHub Automation Engine
+# Each task has: request (natural language), success_check (API verification), risky (true if destructive)
+# Groups: repo (5), readme (3), branches (3), files (3), issues (3), prs (3), releases (3), bulk (3)
+
+tasks:
+  # === REPO SETUP (5 tasks) ===
+
+  - id: repo-01-create-basic
+    group: repo
+    request: "Create a new repository called {{repo_name}} with Python gitignore and MIT license"
+    success_check: "repo_exists AND has_gitignore AND has_license AND description == ''"
+    risky: false
+
+  - id: repo-02-create-ai-readme
+    group: repo
+    request: "Create a repository {{repo_name}} with an AI-generated README for a Python CLI tool"
+    success_check: "repo_exists AND readme_exists AND readme_length > 100"
+    risky: false
+
+  - id: repo-03-update-description
+    group: repo
+    request: "Update {{repo_name}}'s description to 'A test repository for evaluation' and add topics python,testing"
+    success_check: "description == 'A test repository for evaluation' AND topics contains ['python', 'testing']"
+    risky: false
+
+  - id: repo-04-make-private
+    group: repo
+    request: "Change {{repo_name}} to private"
+    success_check: "visibility == 'private'"
+    risky: true
+
+  - id: repo-05-delete
+    group: repo
+    request: "Delete the repository {{repo_name}}"
+    success_check: "repo_does_not_exist"
+    risky: true
+
+  # === README GENERATION (3 tasks) ===
+
+  - id: readme-01-generate
+    group: readme
+    request: "Generate a README for {{repo_name}} by scanning its code"
+    success_check: "readme_exists AND readme_updated AND readme_length > 200"
+    risky: false
+
+  - id: readme-02-pr
+    group: readme
+    request: "Create a pull request with a generated README for {{repo_name}}"
+    success_check: "pr_exists AND pr_title contains 'README' AND pr_body_length > 100"
+    risky: false
+
+  - id: readme-03-with-code
+    group: readme
+    request: "Write a code-example README for {{repo_name}} that explains how to use the main module"
+    success_check: "readme_exists AND readme_contains 'example' OR readme_contains 'import'"
+    risky: false
+
+  # === BRANCHES (3 tasks) ===
+
+  - id: branch-01-create
+    group: branches
+    request: "Create a development branch on {{repo_name}} called 'develop'"
+    success_check: "branch_exists AND branch_name == 'develop'"
+    risky: false
+
+  - id: branch-02-protect
+    group: branches
+    request: "Protect the main branch of {{repo_name}} to require 1 PR review"
+    success_check: "main_branch_protected AND require_pr_reviews == 1"
+    risky: false
+
+  - id: branch-03-delete
+    group: branches
+    request: "Delete the 'develop' branch from {{repo_name}}"
+    success_check: "branch_does_not_exist AND branch_name == 'develop'"
+    risky: true
+
+  # === FILES (3 tasks) ===
+
+  - id: file-01-create
+    group: files
+    request: "Create a file 'src/main.py' in {{repo_name}} with a Python hello-world program"
+    success_check: "file_exists AND file_path == 'src/main.py' AND file_contains 'print'"
+    risky: false
+
+  - id: file-02-upload-and-verify
+    group: files
+    request: "Upload a file to {{repo_name}} at path 'docs/example.txt' with content 'Example file'"
+    success_check: "file_exists AND file_path == 'docs/example.txt' AND file_contains 'Example'"
+    risky: false
+
+  - id: file-03-delete
+    group: files
+    request: "Delete the file 'docs/example.txt' from {{repo_name}}"
+    success_check: "file_does_not_exist AND file_path == 'docs/example.txt'"
+    risky: true
+
+  # === ISSUES & LABELS (3 tasks) ===
+
+  - id: issue-01-create
+    group: issues
+    request: "Create an issue in {{repo_name}} titled 'Add login feature' with 'feature' and 'ui' labels"
+    success_check: "issue_exists AND issue_title == 'Add login feature' AND labels contains ['feature', 'ui']"
+    risky: false
+
+  - id: issue-02-labels
+    group: issues
+    request: "Apply the standard label preset to {{repo_name}} (bug, feature, docs, etc.)"
+    success_check: "labels_count >= 7 AND labels contains ['bug', 'feature', 'docs']"
+    risky: false
+
+  - id: issue-03-ai-draft
+    group: issues
+    request: "Draft an issue for {{repo_name}} describing a performance problem with slow login"
+    success_check: "draft_exists AND draft_title_length > 5 AND draft_body_length > 50"
+    risky: false
+
+  # === PULL REQUESTS (3 tasks) ===
+
+  - id: pr-01-create
+    group: prs
+    request: "Create a pull request in {{repo_name}} from 'develop' to 'main' with title 'Add new feature'"
+    success_check: "pr_exists AND pr_title == 'Add new feature' AND pr_base_branch == 'main'"
+    risky: false
+
+  - id: pr-02-ai-description
+    group: prs
+    request: "Create a pull request in {{repo_name}} with an AI-generated title and description"
+    success_check: "pr_exists AND pr_body_length > 100 AND pr_body_generated"
+    risky: false
+
+  - id: pr-03-ai-review
+    group: prs
+    request: "Create an AI code review for the pull request in {{repo_name}}"
+    success_check: "review_exists AND review_body_length > 50 AND review_generated"
+    risky: false
+
+  # === RELEASES & ACTIONS (3 tasks) ===
+
+  - id: release-01-create
+    group: releases
+    request: "Create a release in {{repo_name}} for tag v1.0.0 with auto-generated notes"
+    success_check: "release_exists AND release_tag == 'v1.0.0' AND release_notes_length > 50"
+    risky: false
+
+  - id: release-02-changelog
+    group: releases
+    request: "Generate a changelog for {{repo_name}} and suggest the next version"
+    success_check: "changelog_exists AND changelog_length > 50 AND version_suggested"
+    risky: false
+
+  - id: release-03-delete
+    group: releases
+    request: "Delete the release for tag v1.0.0 in {{repo_name}}"
+    success_check: "release_does_not_exist AND release_tag == 'v1.0.0'"
+    risky: true
+
+  # === BULK OPERATIONS (3 tasks) ===
+
+  - id: bulk-01-labels
+    group: bulk
+    request: "Apply the standard label preset to all gae-test-eval-* repositories"
+    success_check: "all_repos_have_labels AND labels_count >= 7"
+    risky: false
+
+  - id: bulk-02-settings
+    group: bulk
+    request: "Disable wiki for all gae-test-eval-* repositories"
+    success_check: "all_repos_have_wiki_disabled"
+    risky: false
+
+  - id: bulk-03-archive
+    group: bulk
+    request: "Archive all gae-test-eval-* repositories"
+    success_check: "all_repos_archived"
+    risky: true
+
+  # === ACTIONS (3 tasks) ===
+
+  - id: actions-01-workflow
+    group: actions
+    request: "Add a Python CI workflow to {{repo_name}} and run it"
+    success_check: "workflow_exists AND workflow_file == 'python-ci.yml' AND run_exists"
+    risky: false
+
+  - id: actions-02-failing
+    group: actions
+    request: "Create a failing test in {{repo_name}} and explain the CI failure"
+    success_check: "failing_run_exists AND failure_explained AND explanation_contains 'assert' OR explanation_contains 'error'"
+    risky: false
+
+  - id: actions-03-secret
+    group: actions
+    request: "Set a secret TEST_VAR=test123 in {{repo_name}} and verify it doesn't appear in logs"
+    success_check: "secret_exists AND secret_name == 'TEST_VAR' AND secret_not_in_logs"
+    risky: false
+
+success_groups:
+  repo: 5
+  readme: 3
+  branches: 3
+  files: 3
+  issues: 3
+  prs: 3
+  releases: 3
+  bulk: 3
+  actions: 3
+
+  total: 30
+  risky_count: 5
