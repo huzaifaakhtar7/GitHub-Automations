@@ -13,7 +13,7 @@ import csv
 import json
 import tempfile
 import time
-from datetime import UTC, datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -108,7 +108,7 @@ async def run_one(task: dict[str, Any], system: str, use_judge: bool, texts_dir:
         "confirmations": outcome.confirmations, "questions": outcome.questions,
         "error": outcome.error[:500], "texts": judged, "model": llm.get_model(),
         "judge_model": judge.JUDGE_MODEL if use_judge else None,
-        "finished_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
 
